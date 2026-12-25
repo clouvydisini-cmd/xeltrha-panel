@@ -1,0 +1,952 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import type { Server as SocketServer } from 'socket.io';
+import type {
+  Egg,
+  EggRuntime,
+  LogPayload,
+  RuntimeStatus,
+  RuntimeTool,
+  RuntimeToolId,
+  ServerRecord,
+  ServerState,
+  ServerStats,
+} from '../shared/types';
+import { Store, nowIso } from './store';
+import { FileService, HttpError } from './files';
+import { resolveTemplate, safeMessage } from './util';
+
+export const RUNTIME_REQUIREMENTS: Record<EggRuntime, RuntimeToolId[]> = {
+  node: ['node', 'npm'],
+  python: ['python'],
+  java: ['java', 'javac'],
+  shell: [],
+};
+
+export const RUNTIME_LABELS: Record<EggRuntime, string> = {
+  node: 'Node.js',
+  python: 'Python',
+  java: 'Java',
+  shell: 'Shell',
+};
+
+interface Tailer {
+  timer: NodeJS.Timeout;
+  offset: number;
+  partial: string;
+}
+
+interface ToolSpec {
+  id: Exclude<RuntimeToolId, 'shell'>;
+  label: string;
+  hint: string;
+  candidates: Array<{ cmd: string; args: string[] }>;
+}
+
+const TOOL_SPECS: ToolSpec[] = [
+  { id: 'node', label: 'Node.js', hint: 'pkg install nodejs-lts', candidates: [{ cmd: 'node', args: ['--version'] }] },
+  { id: 'npm', label: 'npm', hint: 'pkg install nodejs-lts', candidates: [{ cmd: 'npm', args: ['--version'] }] },
+  {
+    id: 'python',
+    label: 'Python',
+    hint: 'pkg install python',
+    candidates: [
+      { cmd: 'python3', args: ['--version'] },
+      { cmd: 'python', args: ['--version'] },
+    ],
+  },
+  { id: 'java', label: 'Java', hint: 'pkg install openjdk-21', candidates: [{ cmd: 'java', args: ['-version'] }] },
+  { id: 'javac', label: 'javac', hint: 'pkg install openjdk-21', candidates: [{ cmd: 'javac', args: ['-version'] }] },
+  { id: 'git', label: 'Git', hint: 'pkg install git', candidates: [{ cmd: 'git', args: ['--version'] }] },
+];
+
+const PROC_TICKS_PER_SECOND = 100;
+const PROC_PAGE_SIZE = 4096;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function probe(cmd: string, args: string[]): string | null {
+  try {
+    const result = spawnSync(cmd, args, {
+      encoding: 'utf8',
+      timeout: 3500,
+      windowsHide: true,
+    });
+    if (result.error) return null;
+    const output = `${result.stdout || ''}\n${result.stderr || ''}`.trim();
+    if (result.status !== 0 && !output) return null;
+    if (result.status !== 0) return null;
+    const first = output.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+    return first || 'terpasang';
+  } catch {
+    return null;
+  }
+}
+
+function resolveShell(): string {
+  const candidates: string[] = [];
+  if (process.env.XELTRHA_SHELL) candidates.push(process.env.XELTRHA_SHELL);
+  if (process.env.SHELL) candidates.push(process.env.SHELL);
+  if (process.env.PREFIX) {
+    candidates.push(path.join(process.env.PREFIX, 'bin', 'bash'));
+    candidates.push(path.join(process.env.PREFIX, 'bin', 'sh'));
+  }
+  if (process.platform === 'win32') {
+    candidates.push('C:\\Program Files\\Git\\bin\\bash.exe');
+    candidates.push('C:\\Program Files\\Git\\usr\\bin\\bash.exe');
+    candidates.push(process.env.ComSpec || 'cmd.exe');
+  } else {
+    candidates.push('/data/data/com.termux/files/usr/bin/bash');
+    candidates.push('/bin/bash');
+    candidates.push('/usr/bin/bash');
+    candidates.push('/bin/sh');
+    candidates.push('/usr/bin/sh');
+  }
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (!candidate.includes(path.sep) && !candidate.includes('/')) return candidate;
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      // try next candidate
+    }
+  }
+  return process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : 'sh';
+}
+
+function parseProcStat(pid: number): { ppid: number; ticks: number; rssPages: number } | null {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = raw.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = raw.slice(close + 2).trim().split(/\s+/);
+    const ppid = Number(fields[1]);
+    const utime = Number(fields[11]);
+    const stime = Number(fields[12]);
+    const rssPages = Number(fields[21]);
+    if (![ppid, utime, stime, rssPages].every((value) => Number.isFinite(value))) return null;
+    return { ppid, ticks: utime + stime, rssPages };
+  } catch {
+    return null;
+  }
+}
+
+function readProcTree(rootPid: number): { pids: number; memoryBytes: number; cpuTicks: number } | null {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return null;
+  }
+  const table = new Map<number, { ppid: number; ticks: number; rssPages: number }>();
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    const stat = parseProcStat(pid);
+    if (stat) table.set(pid, stat);
+  }
+  if (!table.has(rootPid)) return { pids: 0, memoryBytes: 0, cpuTicks: 0 };
+  const children = new Map<number, number[]>();
+  for (const [pid, stat] of table) {
+    const list = children.get(stat.ppid) || [];
+    list.push(pid);
+    children.set(stat.ppid, list);
+  }
+  const collected = new Set<number>();
+  const stack = [rootPid];
+  while (stack.length > 0) {
+    const pid = stack.pop() as number;
+    if (collected.has(pid)) continue;
+    collected.add(pid);
+    for (const child of children.get(pid) || []) stack.push(child);
+  }
+  let memoryBytes = 0;
+  let cpuTicks = 0;
+  for (const pid of collected) {
+    const stat = table.get(pid);
+    if (!stat) continue;
+    memoryBytes += Math.max(0, stat.rssPages) * PROC_PAGE_SIZE;
+    cpuTicks += stat.ticks;
+  }
+  return { pids: collected.size, memoryBytes, cpuTicks };
+}
+
+export class LocalRuntime {
+  private readonly store: Store;
+  private readonly files: FileService;
+  private readonly io: SocketServer;
+  private readonly dataDir: string;
+  private readonly shellPath: string;
+  private tailers = new Map<string, Tailer>();
+  private consoleBuffers = new Map<string, { line: string; ts: string }[]>();
+  private installTokens = new Map<string, number>();
+  private cpuSamples = new Map<string, { ticks: number; at: number }>();
+  private statusCache: { at: number; value: RuntimeStatus } | null = null;
+
+  constructor(deps: { store: Store; files: FileService; io: SocketServer; dataDir: string }) {
+    this.store = deps.store;
+    this.files = deps.files;
+    this.io = deps.io;
+    this.dataDir = deps.dataDir;
+    this.shellPath = resolveShell();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Runtime status
+  // ---------------------------------------------------------------------------
+
+  async getStatus(force = false): Promise<RuntimeStatus> {
+    if (!force && this.statusCache && Date.now() - this.statusCache.at < 8000) {
+      return this.statusCache.value;
+    }
+    const tools: RuntimeTool[] = TOOL_SPECS.map((spec) => {
+      let version: string | null = null;
+      for (const candidate of spec.candidates) {
+        version = probe(candidate.cmd, candidate.args);
+        if (version) break;
+      }
+      return {
+        id: spec.id,
+        label: spec.label,
+        available: Boolean(version),
+        version: version || undefined,
+        hint: spec.hint,
+      };
+    });
+
+    const shellProbe = this.shellCommand('echo ok');
+    const shellVersion = probe(shellProbe.cmd, shellProbe.args);
+    tools.push({
+      id: 'shell',
+      label: 'Shell',
+      available: Boolean(shellVersion),
+      version: path.basename(this.shellPath),
+      hint: 'pkg install bash',
+    });
+
+    const shellReady = Boolean(shellVersion);
+    const value: RuntimeStatus = {
+      available: shellReady,
+      platform: process.platform,
+      arch: process.arch,
+      shell: this.shellPath,
+      tools,
+      error: shellReady ? undefined : `Shell tidak dapat dijalankan (${this.shellPath}).`,
+    };
+    this.statusCache = { at: Date.now(), value };
+    return value;
+  }
+
+  async missingRequirements(egg: Egg): Promise<RuntimeTool[]> {
+    const required = RUNTIME_REQUIREMENTS[egg.runtime] || [];
+    if (required.length === 0) return [];
+    const status = await this.getStatus(true);
+    return status.tools.filter((tool) => required.includes(tool.id) && !tool.available);
+  }
+
+  async requireEggRuntime(egg: Egg): Promise<void> {
+    const missing = await this.missingRequirements(egg);
+    if (missing.length === 0) return;
+    const detail = missing.map((tool) => `${tool.label} (${tool.hint})`).join(', ');
+    throw new HttpError(
+      503,
+      `Runtime ${RUNTIME_LABELS[egg.runtime] || egg.runtime} belum lengkap: ${detail}. Pasang dulu di Termux, lalu coba lagi.`,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Paths, environment and shell helpers
+  // ---------------------------------------------------------------------------
+
+  private logFile(serverId: string): string {
+    return path.join(this.dataDir, 'logs', `${serverId}.log`);
+  }
+
+  private ensureCacheDirs(): void {
+    for (const dir of ['npm', 'pip', 'xdg']) {
+      fs.mkdirSync(path.join(this.dataDir, '.cache', dir), { recursive: true });
+    }
+  }
+
+  private templateVars(server: ServerRecord): Record<string, string> {
+    const vars: Record<string, string> = {};
+    for (const [key, value] of Object.entries(server.variables || {})) {
+      vars[key] = value === undefined || value === null ? '' : String(value);
+    }
+    vars.SERVER_PORT = String(server.port);
+    vars.PORT = String(server.port);
+    vars.SERVER_IP = '0.0.0.0';
+    vars.SERVER_MEMORY = String(server.memoryMb);
+    return vars;
+  }
+
+  private buildEnv(server: ServerRecord): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined) env[key] = value;
+    }
+    const cacheRoot = path.join(this.dataDir, '.cache');
+    env.npm_config_cache = path.join(cacheRoot, 'npm');
+    env.PIP_CACHE_DIR = path.join(cacheRoot, 'pip');
+    env.XDG_CACHE_HOME = path.join(cacheRoot, 'xdg');
+    env.PIP_BREAK_SYSTEM_PACKAGES = '1';
+    env.PYTHONUNBUFFERED = '1';
+    env.NEXT_TELEMETRY_DISABLED = '1';
+    env.NO_COLOR = '1';
+    env.TERM = 'xterm-256color';
+    for (const [key, value] of Object.entries(server.variables || {})) {
+      env[key] = value === undefined || value === null ? '' : String(value);
+    }
+    env.PORT = String(server.port);
+    env.SERVER_PORT = String(server.port);
+    env.SERVER_IP = '0.0.0.0';
+    env.SERVER_MEMORY = String(server.memoryMb);
+    env.XELTRHA_SERVER_ID = server.id;
+    return env;
+  }
+
+  private shellCommand(script: string): { cmd: string; args: string[] } {
+    const isWindowsCmd = process.platform === 'win32' && /cmd\.exe$/i.test(this.shellPath);
+    if (isWindowsCmd) return { cmd: this.shellPath, args: ['/d', '/s', '/c', script] };
+    return { cmd: this.shellPath, args: ['-lc', script] };
+  }
+
+  private normalizeScript(script: string): string {
+    return String(script || '')
+      .replace(/\/mnt\/server/g, '.')
+      .replace(/\/home\/container/g, '.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Logs and socket events
+  // ---------------------------------------------------------------------------
+
+  private room(serverId: string): string {
+    return `server:${serverId}`;
+  }
+
+  private emitState(serverId: string, state: ServerState): void {
+    this.io.to(this.room(serverId)).emit('state', { serverId, state });
+    this.io.emit('servers:changed', { serverId, state });
+  }
+
+  getLogs(serverId: string): LogPayload {
+    const server = this.store.findServer(serverId);
+    return {
+      console: this.consoleBuffers.get(serverId) || [],
+      install: server?.installLogs || [],
+    };
+  }
+
+  appendConsole(serverId: string, line: string): void {
+    if (line === undefined || line === null) return;
+    const clean = String(line).replace(/\r/g, '');
+    const ts = nowIso();
+    const buffer = this.consoleBuffers.get(serverId) || [];
+    buffer.push({ line: clean, ts });
+    if (buffer.length > 1200) buffer.splice(0, buffer.length - 1200);
+    this.consoleBuffers.set(serverId, buffer);
+    this.io.to(this.room(serverId)).emit('console', { serverId, line: clean, ts });
+  }
+
+  private startTailer(serverId: string, replay: boolean): void {
+    this.stopTailer(serverId);
+    const file = this.logFile(serverId);
+    const state: Tailer = { timer: setInterval(() => this.pollTail(serverId), 200), offset: 0, partial: '' };
+    if (replay) {
+      try {
+        const stat = fs.statSync(file);
+        const start = Math.max(0, stat.size - 200 * 1024);
+        const length = stat.size - start;
+        if (length > 0) {
+          const buffer = Buffer.alloc(length);
+          const fd = fs.openSync(file, 'r');
+          try {
+            fs.readSync(fd, buffer, 0, length, start);
+          } finally {
+            fs.closeSync(fd);
+          }
+          let text = buffer.toString('utf8');
+          if (start > 0) {
+            const firstBreak = text.indexOf('\n');
+            if (firstBreak >= 0) text = text.slice(firstBreak + 1);
+          }
+          const parts = text.split(/\r?\n/);
+          if (!/\n$/.test(text)) state.partial = parts.pop() ?? '';
+          for (const line of parts) this.appendConsole(serverId, line.replace(/\r$/, ''));
+        }
+        state.offset = stat.size;
+      } catch {
+        state.offset = 0;
+      }
+    }
+    this.tailers.set(serverId, state);
+  }
+
+  private stopTailer(serverId: string): void {
+    const state = this.tailers.get(serverId);
+    if (!state) return;
+    clearInterval(state.timer);
+    this.tailers.delete(serverId);
+  }
+
+  private pollTail(serverId: string): void {
+    const state = this.tailers.get(serverId);
+    if (!state) return;
+    const file = this.logFile(serverId);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(file);
+    } catch {
+      return;
+    }
+    if (stat.size < state.offset) {
+      state.offset = 0;
+      state.partial = '';
+    }
+    if (stat.size === state.offset) return;
+    const length = stat.size - state.offset;
+    const buffer = Buffer.alloc(length);
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(file, 'r');
+      fs.readSync(fd, buffer, 0, length, state.offset);
+    } catch {
+      return;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    state.offset = stat.size;
+    const text = state.partial + buffer.toString('utf8');
+    const parts = text.split(/\r?\n/);
+    state.partial = parts.pop() ?? '';
+    for (const raw of parts) this.appendConsole(serverId, raw.replace(/\r$/, ''));
+  }
+
+  private isCurrent(serverId: string, token: number): boolean {
+    return this.installTokens.get(serverId) === token && Boolean(this.store.findServer(serverId));
+  }
+
+  private appendInstall(serverId: string, token: number, line: string): void {
+    if (!this.isCurrent(serverId, token)) return;
+    const server = this.store.findServer(serverId);
+    if (!server) return;
+    const clean = String(line ?? '').replace(/\r/g, '');
+    server.installLogs.push(clean);
+    if (server.installLogs.length > 900) server.installLogs.splice(0, server.installLogs.length - 900);
+    this.io.to(this.room(serverId)).emit('install', { serverId, line: clean });
+  }
+
+  private cancelInstall(serverId: string): void {
+    this.installTokens.set(serverId, (this.installTokens.get(serverId) || 0) + 1);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Process helpers
+  // ---------------------------------------------------------------------------
+
+  private pidAlive(pid?: number): boolean {
+    if (!pid || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error: any) {
+      return error?.code === 'EPERM';
+    }
+  }
+
+  private signalProcess(pid: number, signal: NodeJS.Signals): void {
+    if (process.platform === 'win32') {
+      try {
+        const args = ['/pid', String(pid), '/T'];
+        if (signal === 'SIGKILL') args.push('/F');
+        spawnSync('taskkill', args, { stdio: 'ignore', windowsHide: true });
+      } catch {
+        // process may already be gone
+      }
+      return;
+    }
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // process group may not exist; fall back to the main pid
+    }
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // process already exited
+    }
+  }
+
+  private async waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!this.pidAlive(pid)) return true;
+      await delay(100);
+    }
+    return !this.pidAlive(pid);
+  }
+
+  private runScript(server: ServerRecord, script: string, onLine: (line: string) => void): Promise<number> {
+    return new Promise<number>((resolve) => {
+      const { cmd, args } = this.shellCommand(script);
+      let child: ChildProcess;
+      try {
+        child = spawn(cmd, args, {
+          cwd: this.files.ensureVolume(server.id),
+          env: this.buildEnv(server),
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } catch (error) {
+        onLine(`ERROR: ${safeMessage(error)}`);
+        resolve(1);
+        return;
+      }
+      let outPending = '';
+      let errPending = '';
+      const feed = (chunk: Buffer | string, isErr: boolean): void => {
+        const combined = (isErr ? errPending : outPending) + chunk.toString();
+        const parts = combined.split(/\r?\n/);
+        const rest = parts.pop() ?? '';
+        if (isErr) errPending = rest;
+        else outPending = rest;
+        for (const line of parts) onLine(line.replace(/\r$/, ''));
+      };
+      child.stdout?.on('data', (chunk: Buffer) => feed(chunk, false));
+      child.stderr?.on('data', (chunk: Buffer) => feed(chunk, true));
+      let settled = false;
+      child.on('error', (error) => {
+        if (settled) return;
+        settled = true;
+        onLine(`ERROR: ${safeMessage(error)}`);
+        resolve(1);
+      });
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        if (outPending) onLine(outPending);
+        if (errPending) onLine(errPending);
+        resolve(typeof code === 'number' ? code : 1);
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Installation
+  // ---------------------------------------------------------------------------
+
+  installServer(serverId: string, egg: Egg): void {
+    const token = (this.installTokens.get(serverId) || 0) + 1;
+    this.installTokens.set(serverId, token);
+    void this.runInstall(serverId, egg, token);
+  }
+
+  private async runInstall(serverId: string, egg: Egg, token: number): Promise<void> {
+    const log = (line: string): void => this.appendInstall(serverId, token, line);
+    try {
+      log(`Memulai instalasi egg "${egg.name}"...`);
+      if (!this.isCurrent(serverId, token)) return;
+      const server = this.store.findServer(serverId);
+      if (!server) return;
+
+      const missing = await this.missingRequirements(egg);
+      if (!this.isCurrent(serverId, token)) return;
+      if (missing.length > 0) {
+        const detail = missing.map((tool) => `${tool.label} (${tool.hint})`).join(', ');
+        throw new Error(`Runtime belum terpasang: ${detail}`);
+      }
+
+      this.ensureCacheDirs();
+      this.files.ensureVolume(server.id);
+      const vars = this.templateVars(server);
+
+      if (egg.files.length > 0) {
+        log(`Menyiapkan ${egg.files.length} file awal...`);
+        for (const file of egg.files) {
+          this.files.writeInitialFile(server.id, file.path, resolveTemplate(file.content, vars));
+          log(`  + ${file.path}`);
+        }
+      }
+
+      const script = this.normalizeScript(resolveTemplate(egg.install.script, vars));
+      log(`Menjalankan instalasi langsung di perangkat ini (${RUNTIME_LABELS[egg.runtime] || egg.runtime})...`);
+      const code = await this.runScript(server, script, log);
+      if (!this.isCurrent(serverId, token)) return;
+      log(`Installer selesai dengan kode keluar ${code}.`);
+      if (code !== 0) {
+        throw new Error(`Instalasi gagal (kode keluar ${code}). Periksa log instalasi di atas.`);
+      }
+
+      const fresh = this.store.findServer(serverId);
+      if (!fresh) return;
+      fresh.installStatus = 'installed';
+      fresh.installExitCode = 0;
+      fresh.updatedAt = nowIso();
+      this.store.save();
+      log('Instalasi selesai. Server siap dijalankan.');
+      this.emitState(serverId, 'offline');
+      this.io.to(this.room(serverId)).emit('installed', { serverId });
+    } catch (error) {
+      if (!this.isCurrent(serverId, token)) return;
+      const server = this.store.findServer(serverId);
+      if (!server) return;
+      const message = safeMessage(error, 'Instalasi gagal.');
+      log(`ERROR: ${message}`);
+      server.installStatus = 'failed';
+      server.installExitCode = -1;
+      server.updatedAt = nowIso();
+      this.store.save();
+      this.emitState(serverId, 'install_failed');
+    }
+  }
+
+  async reinstallServer(serverId: string, egg: Egg): Promise<void> {
+    const server = this.store.findServer(serverId);
+    if (!server) throw new HttpError(404, 'Server tidak ditemukan.');
+    if (this.pidAlive(server.pid)) await this.stopServer(server, true);
+    this.cancelInstall(serverId);
+    this.detachProcess(serverId, false);
+    this.consoleBuffers.delete(serverId);
+    this.files.deleteVolume(serverId);
+    this.files.ensureVolume(serverId);
+    fs.rmSync(this.logFile(serverId), { force: true });
+
+    server.pid = undefined;
+    server.installStatus = 'installing';
+    server.installLogs = [];
+    server.installExitCode = null;
+    server.updatedAt = nowIso();
+    this.store.save();
+    this.emitState(serverId, 'installing');
+    this.installServer(serverId, egg);
+  }
+
+  private detachProcess(serverId: string, flush = true): void {
+    if (flush) this.pollTail(serverId);
+    this.stopTailer(serverId);
+    this.cpuSamples.delete(serverId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Runtime state, statistics and power actions
+  // ---------------------------------------------------------------------------
+
+  async getState(server: ServerRecord): Promise<ServerState> {
+    if (server.installStatus === 'installing') return 'installing';
+    if (server.installStatus === 'failed') return 'install_failed';
+    if (!server.pid) return 'offline';
+    if (this.pidAlive(server.pid)) return 'running';
+    server.pid = undefined;
+    server.updatedAt = nowIso();
+    this.store.save();
+    this.detachProcess(server.id, true);
+    return 'offline';
+  }
+
+  private emptyStats(server?: ServerRecord): ServerStats {
+    return {
+      available: false,
+      cpuPercent: 0,
+      memoryUsageBytes: 0,
+      memoryLimitBytes: server ? server.memoryMb * 1024 * 1024 : 0,
+      networkRxBytes: 0,
+      networkTxBytes: 0,
+      pids: 0,
+      uptimeSeconds: 0,
+    };
+  }
+
+  async getStats(server: ServerRecord): Promise<ServerStats> {
+    const empty = this.emptyStats(server);
+    if (server.installStatus !== 'installed' || !server.pid || !this.pidAlive(server.pid)) return empty;
+
+    const tree = readProcTree(server.pid);
+    const now = Date.now();
+    let cpuPercent = 0;
+    if (tree) {
+      const previous = this.cpuSamples.get(server.id);
+      if (previous) {
+        const seconds = (now - previous.at) / 1000;
+        const deltaTicks = Math.max(0, tree.cpuTicks - previous.ticks);
+        if (seconds > 0) cpuPercent = (deltaTicks / PROC_TICKS_PER_SECOND / seconds) * 100;
+      }
+      this.cpuSamples.set(server.id, { ticks: tree.cpuTicks, at: now });
+    }
+
+    const startedAt = server.lastStartedAt;
+    const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+    const uptimeSeconds = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now - startedMs) / 1000)) : 0;
+
+    return {
+      available: true,
+      cpuPercent: Math.round(Math.min(cpuPercent, 100 * 64) * 10) / 10,
+      memoryUsageBytes: tree?.memoryBytes || 0,
+      memoryLimitBytes: server.memoryMb * 1024 * 1024,
+      networkRxBytes: 0,
+      networkTxBytes: 0,
+      pids: tree?.pids || 0,
+      uptimeSeconds,
+      startedAt,
+    };
+  }
+
+  private async assertReady(server: ServerRecord): Promise<void> {
+    if (server.installStatus === 'installing') throw new HttpError(409, 'Server masih dalam proses instalasi.');
+    if (server.installStatus === 'failed') {
+      throw new HttpError(409, 'Instalasi server gagal. Instal ulang server terlebih dahulu.');
+    }
+  }
+
+  async startServer(server: ServerRecord): Promise<void> {
+    await this.assertReady(server);
+    if (this.pidAlive(server.pid)) {
+      this.emitState(server.id, 'running');
+      return;
+    }
+
+    const volume = this.files.ensureVolume(server.id);
+    this.ensureCacheDirs();
+    const logDir = path.join(this.dataDir, 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFile = this.logFile(server.id);
+    fs.writeFileSync(logFile, '');
+    this.consoleBuffers.delete(server.id);
+    this.detachProcess(server.id, false);
+    this.cpuSamples.delete(server.id);
+
+    const vars = this.templateVars(server);
+    const startup = resolveTemplate(server.startup, vars).trim() || 'sleep infinity';
+    const { cmd, args } = this.shellCommand(startup);
+    const env = this.buildEnv(server);
+
+    let outFd: number;
+    try {
+      outFd = fs.openSync(logFile, 'a');
+    } catch (error) {
+      throw new HttpError(500, `Gagal membuka file log server: ${safeMessage(error)}`);
+    }
+
+    let child: ChildProcess;
+    try {
+      child = spawn(cmd, args, {
+        cwd: volume,
+        env,
+        stdio: ['ignore', outFd, outFd],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
+    } catch (error) {
+      fs.closeSync(outFd);
+      throw new HttpError(500, `Gagal menjalankan server: ${safeMessage(error)}`);
+    } finally {
+      try {
+        fs.closeSync(outFd);
+      } catch {
+        // already closed
+      }
+    }
+
+    const pid = child.pid;
+    if (!pid) {
+      throw new HttpError(500, 'Proses server gagal dimulai. Pastikan shell tersedia.');
+    }
+
+    server.pid = pid;
+    server.lastStartedAt = nowIso();
+    server.updatedAt = nowIso();
+    this.store.save();
+    this.startTailer(server.id, false);
+
+    const serverId = server.id;
+    let finalized = false;
+    const finalize = (code: number | null, signal: NodeJS.Signals | null, errorMessage?: string): void => {
+      if (finalized) return;
+      finalized = true;
+      setTimeout(() => {
+        const current = this.store.findServer(serverId);
+        if (!current || current.pid !== pid) return;
+        this.pollTail(serverId);
+        this.stopTailer(serverId);
+        this.cpuSamples.delete(serverId);
+        if (errorMessage) this.appendConsole(serverId, `ERROR: ${errorMessage}`);
+        const suffix = [
+          code !== null && code !== undefined ? `kode ${code}` : '',
+          signal ? `sinyal ${signal}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        this.appendConsole(serverId, `[proses berhenti${suffix ? `: ${suffix}` : ''}]`);
+        const latest = this.store.findServer(serverId);
+        if (!latest || latest.pid !== pid) return;
+        latest.pid = undefined;
+        latest.updatedAt = nowIso();
+        this.store.save();
+        this.emitState(serverId, 'offline');
+      }, 120);
+    };
+    child.on('exit', (code, signal) => finalize(code, signal));
+    child.on('error', (error) => finalize(null, null, safeMessage(error)));
+    child.unref();
+
+    this.emitState(server.id, 'running');
+  }
+
+  async stopServer(server: ServerRecord, force = false): Promise<void> {
+    if (server.installStatus !== 'installed' || !server.pid || !this.pidAlive(server.pid)) {
+      if (server.pid && !this.pidAlive(server.pid)) {
+        server.pid = undefined;
+        server.updatedAt = nowIso();
+        this.store.save();
+      }
+      this.detachProcess(server.id, true);
+      this.emitState(server.id, 'offline');
+      return;
+    }
+
+    const pid = server.pid;
+    this.signalProcess(pid, force ? 'SIGKILL' : 'SIGTERM');
+    let dead = await this.waitForExit(pid, force ? 1500 : 8000);
+    if (!dead && !force) {
+      this.signalProcess(pid, 'SIGKILL');
+      dead = await this.waitForExit(pid, 1500);
+    }
+    await delay(150);
+    this.pollTail(server.id);
+    this.stopTailer(server.id);
+    this.cpuSamples.delete(server.id);
+    if (dead) {
+      this.appendConsole(server.id, `[proses ${force ? 'dihentikan paksa' : 'dihentikan'}]`);
+    }
+    const latest = this.store.findServer(server.id);
+    if (latest && latest.pid === pid) {
+      latest.pid = undefined;
+      latest.updatedAt = nowIso();
+      this.store.save();
+    }
+    this.emitState(server.id, 'offline');
+  }
+
+  async restartServer(server: ServerRecord): Promise<void> {
+    await this.assertReady(server);
+    if (this.pidAlive(server.pid)) {
+      await this.stopServer(server, false);
+    }
+    await this.startServer(server);
+  }
+
+  async sendCommand(server: ServerRecord, command: string): Promise<void> {
+    await this.assertReady(server);
+    if (!this.pidAlive(server.pid)) throw new HttpError(409, 'Server sedang tidak berjalan.');
+
+    this.appendConsole(server.id, `$ ${command}`);
+    await new Promise<void>((resolve) => {
+      const { cmd, args } = this.shellCommand(command);
+      let child: ChildProcess;
+      try {
+        child = spawn(cmd, args, {
+          cwd: this.files.ensureVolume(server.id),
+          env: this.buildEnv(server),
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } catch (error) {
+        this.appendConsole(server.id, `ERROR: ${safeMessage(error)}`);
+        resolve();
+        return;
+      }
+      const feed = (chunk: Buffer | string, pendingRef: { value: string }): void => {
+        const combined = pendingRef.value + chunk.toString();
+        const parts = combined.split(/\r?\n/);
+        pendingRef.value = parts.pop() ?? '';
+        for (const line of parts) this.appendConsole(server.id, line.replace(/\r$/, ''));
+      };
+      const outPending = { value: '' };
+      const errPending = { value: '' };
+      child.stdout?.on('data', (chunk: Buffer) => feed(chunk, outPending));
+      child.stderr?.on('data', (chunk: Buffer) => feed(chunk, errPending));
+      let settled = false;
+      const finish = (code?: number | null): void => {
+        if (settled) return;
+        settled = true;
+        if (outPending.value) this.appendConsole(server.id, outPending.value);
+        if (errPending.value) this.appendConsole(server.id, errPending.value);
+        if (code) this.appendConsole(server.id, `[kode keluar ${code}]`);
+        resolve();
+      };
+      child.on('error', (error) => {
+        if (settled) return;
+        settled = true;
+        this.appendConsole(server.id, `ERROR: ${safeMessage(error)}`);
+        resolve();
+      });
+      child.on('close', (code) => finish(code));
+    });
+  }
+
+  /** Apply new environment or resources: restart the process if it was running. */
+  async recreateServer(server: ServerRecord, autoStart: boolean): Promise<void> {
+    if (this.pidAlive(server.pid)) {
+      await this.stopServer(server, false);
+    }
+    if (autoStart) await this.startServer(server);
+    else this.emitState(server.id, 'offline');
+  }
+
+  async deleteServer(server: ServerRecord): Promise<void> {
+    this.cancelInstall(server.id);
+    if (this.pidAlive(server.pid)) {
+      try {
+        const pid = server.pid as number;
+        this.signalProcess(pid, 'SIGKILL');
+        await this.waitForExit(pid, 1500);
+      } catch {
+        // process may already be gone
+      }
+    }
+    this.detachProcess(server.id, false);
+    this.consoleBuffers.delete(server.id);
+    this.cpuSamples.delete(server.id);
+    server.pid = undefined;
+    fs.rmSync(this.logFile(server.id), { force: true });
+    this.files.deleteVolume(server.id);
+  }
+
+  /** Called once when the panel starts. Reattach to processes that are still alive. */
+  async init(): Promise<void> {
+    let changed = false;
+    for (const server of this.store.data.servers) {
+      if (server.installStatus === 'installing') {
+        server.installStatus = 'failed';
+        server.installExitCode = -1;
+        server.installLogs.push(
+          'ERROR: Instalasi terputus karena panel ditutup atau dimulai ulang. Silakan instal ulang.',
+        );
+        server.updatedAt = nowIso();
+        changed = true;
+      }
+    }
+    if (changed) this.store.save();
+
+    for (const server of this.store.data.servers) {
+      if (server.installStatus !== 'installed') continue;
+      if (server.pid && this.pidAlive(server.pid)) {
+        this.startTailer(server.id, true);
+      } else if (server.pid) {
+        server.pid = undefined;
+        server.updatedAt = nowIso();
+        this.store.save();
+      }
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "id": "shell",
+  "name": "Shell Lokal",
+  "category": "Generic",
+  "description": "Shell kosong yang tetap menyala di perangkat. Gunakan tab Console untuk menjalankan perintah seperti di Termux.",
+  "icon": "ubuntu",
+  "author": "Xeltrha",
+  "version": "2.0.0",
+  "runtime": "shell",
+  "dockerImages": [
+    { "label": "Shell lokal", "image": "shell" }
+  ],
+  "startup": "echo \"$WELCOME_MESSAGE\"; while true; do sleep 3600; done",
+  "variables": [
+    {
+      "name": "Pesan Awal",
+      "description": "Pesan yang ditampilkan di log saat proses dimulai.",
+      "env_variable": "WELCOME_MESSAGE",
+      "default_value": "Shell lokal siap digunakan.",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "string"
+    }
+  ],
+  "install": {
+    "image": "shell",
+    "script": "set -e\nprintf '%s\\n' \"${WELCOME_MESSAGE:-Shell siap.}\"\necho 'Instalasi selesai.'"
+  },
+  "files": [
+    {
+      "path": "README.txt",
+      "content": "Ini adalah shell generik dari Xeltrha Panel yang berjalan langsung di perangkat Anda.\n\nBuka tab Console lalu jalankan perintah shell, misalnya:\n  pwd\n  ls -la\n  pkg install curl\n\nFile di folder ini tersimpan langsung di penyimpanan perangkat dan dapat dikelola dari tab Files.\n"
+    },
+    {
+      "path": ".gitignore",
+      "content": ".xeltrha-home\n"
+    }
+  ]
+}
