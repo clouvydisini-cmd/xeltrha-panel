@@ -45,21 +45,136 @@ interface ToolSpec {
 }
 
 const TOOL_SPECS: ToolSpec[] = [
-  { id: 'node', label: 'Node.js', hint: 'pkg install nodejs-lts', candidates: [{ cmd: 'node', args: ['--version'] }] },
-  { id: 'npm', label: 'npm', hint: 'pkg install nodejs-lts', candidates: [{ cmd: 'npm', args: ['--version'] }] },
+  {
+    id: 'node',
+    label: 'Node.js',
+    hint: 'apk add nodejs npm',
+    candidates: [{ cmd: 'node', args: ['--version'] }],
+  },
+  {
+    id: 'npm',
+    label: 'npm',
+    hint: 'apk add nodejs npm',
+    candidates: [{ cmd: 'npm', args: ['--version'] }],
+  },
   {
     id: 'python',
-    label: 'Python',
-    hint: 'pkg install python',
+    label: 'Python 3',
+    hint: 'apk add python3 py3-pip',
     candidates: [
       { cmd: 'python3', args: ['--version'] },
       { cmd: 'python', args: ['--version'] },
     ],
   },
-  { id: 'java', label: 'Java', hint: 'pkg install openjdk-21', candidates: [{ cmd: 'java', args: ['-version'] }] },
-  { id: 'javac', label: 'javac', hint: 'pkg install openjdk-21', candidates: [{ cmd: 'javac', args: ['-version'] }] },
-  { id: 'git', label: 'Git', hint: 'pkg install git', candidates: [{ cmd: 'git', args: ['--version'] }] },
+  {
+    id: 'java',
+    label: 'Java',
+    hint: 'apk add openjdk21-jdk',
+    candidates: [{ cmd: 'java', args: ['-version'] }],
+  },
+  {
+    id: 'javac',
+    label: 'javac',
+    hint: 'apk add openjdk21-jdk',
+    candidates: [{ cmd: 'javac', args: ['-version'] }],
+  },
+  {
+    id: 'git',
+    label: 'Git',
+    hint: 'apk add git',
+    candidates: [{ cmd: 'git', args: ['--version'] }],
+  },
+  {
+    id: 'curl',
+    label: 'cURL',
+    hint: 'apk add curl',
+    candidates: [{ cmd: 'curl', args: ['--version'] }],
+  },
+  {
+    id: 'build',
+    label: 'Build Tools (gcc/make)',
+    hint: 'apk add build-base python3',
+    candidates: [{ cmd: 'make', args: ['--version'] }],
+  },
 ];
+
+const TOOL_PACKAGES: Record<Exclude<RuntimeToolId, 'shell'>, string[]> = {
+  node: ['nodejs', 'npm'],
+  npm: ['nodejs', 'npm'],
+  python: ['python3', 'py3-pip'],
+  java: ['openjdk21-jdk'],
+  javac: ['openjdk21-jdk'],
+  git: ['git'],
+  curl: ['curl', 'ca-certificates'],
+  build: ['build-base', 'python3'],
+};
+
+const DEBIAN_TO_ALPINE: Record<string, string[]> = {
+  'build-essential': ['build-base'],
+  'python3-pip': ['py3-pip'],
+  'python3-venv': ['python3'],
+  'python3-dev': ['python3-dev'],
+  python: ['python3'],
+  'python-is-python3': ['python3'],
+  'ca-certificates': ['ca-certificates'],
+  'openssh-client': ['openssh-client'],
+  'libssl-dev': ['openssl-dev'],
+  'libffi-dev': ['libffi-dev'],
+  'sqlite3': ['sqlite'],
+  'libsqlite3-dev': ['sqlite-dev'],
+  'lsb-release': [],
+  'software-properties-common': [],
+  'apt-transport-https': [],
+  'gnupg': ['gnupg'],
+  'gnupg2': ['gnupg'],
+  'iproute2': ['iproute2'],
+  'dnsutils': ['bind-tools'],
+  'net-tools': ['net-tools'],
+  'procps': ['procps'],
+  'file': ['file'],
+  'tar': ['tar'],
+  'gzip': ['gzip'],
+  'bzip2': ['bzip2'],
+  'xz-utils': ['xz'],
+  'p7zip-full': ['7zip'],
+  'unzip': ['unzip'],
+  'zip': ['zip'],
+  'git': ['git'],
+  'curl': ['curl'],
+  'wget': ['wget'],
+  'jq': ['jq'],
+  'bash': ['bash'],
+  'ffmpeg': ['ffmpeg'],
+  'nodejs': ['nodejs', 'npm'],
+  'npm': ['npm'],
+  'make': ['make'],
+  'g++': ['g++'],
+  'gcc': ['gcc'],
+  'cmake': ['cmake'],
+  'pkg-config': ['pkgconfig'],
+  'tzdata': ['tzdata'],
+};
+
+function detectPackageManager(): 'apk' | 'apt' | 'pkg' | 'none' {
+  if (fs.existsSync('/sbin/apk') || probe('apk', ['--version'])) return 'apk';
+  if (process.env.PREFIX?.includes('com.termux') || probe('pkg', ['--help'])) return 'pkg';
+  if (probe('apt-get', ['--version'])) return 'apt';
+  return 'none';
+}
+
+function detectEnvironment(pm: 'apk' | 'apt' | 'pkg' | 'none'): string {
+  if (process.env.XELTRHA_ENV === 'android-alpine') return 'Xeltrha Android (Alpine PRoot)';
+  if (fs.existsSync('/etc/alpine-release')) {
+    try {
+      const ver = fs.readFileSync('/etc/alpine-release', 'utf8').trim();
+      return `Alpine Linux ${ver}`;
+    } catch {
+      return 'Alpine Linux';
+    }
+  }
+  if (pm === 'pkg') return 'Termux (Android)';
+  return `${process.platform}/${process.arch}`;
+}
 
 const PROC_TICKS_PER_SECOND = 100;
 const PROC_PAGE_SIZE = 4096;
@@ -202,6 +317,8 @@ export class LocalRuntime {
     if (!force && this.statusCache && Date.now() - this.statusCache.at < 8000) {
       return this.statusCache.value;
     }
+    const packageManager = detectPackageManager();
+    const environment = detectEnvironment(packageManager);
     const tools: RuntimeTool[] = TOOL_SPECS.map((spec) => {
       let version: string | null = null;
       for (const candidate of spec.candidates) {
@@ -214,6 +331,8 @@ export class LocalRuntime {
         available: Boolean(version),
         version: version || undefined,
         hint: spec.hint,
+        installable: packageManager === 'apk',
+        packages: TOOL_PACKAGES[spec.id],
       };
     });
 
@@ -224,7 +343,9 @@ export class LocalRuntime {
       label: 'Shell',
       available: Boolean(shellVersion),
       version: path.basename(this.shellPath),
-      hint: 'pkg install bash',
+      hint: 'apk add bash',
+      installable: packageManager === 'apk',
+      packages: ['bash'],
     });
 
     const shellReady = Boolean(shellVersion);
@@ -233,11 +354,80 @@ export class LocalRuntime {
       platform: process.platform,
       arch: process.arch,
       shell: this.shellPath,
+      environment,
+      packageManager,
       tools,
       error: shellReady ? undefined : `Shell tidak dapat dijalankan (${this.shellPath}).`,
     };
     this.statusCache = { at: Date.now(), value };
     return value;
+  }
+
+  async installPackages(
+    rawPackages: string[],
+    onLine: (line: string) => void = () => {},
+  ): Promise<{ ok: boolean; code: number; packages: string[]; logs: string[] }> {
+    const pm = detectPackageManager();
+    if (pm !== 'apk') {
+      throw new HttpError(400, 'Instalasi paket otomatis hanya tersedia di lingkungan Alpine Linux bawaan.');
+    }
+    const clean = [
+      ...new Set(
+        rawPackages
+          .flatMap((item) => String(item || '').trim().split(/\s+/))
+          .map((item) => item.trim())
+          .filter((item) => /^[a-zA-Z0-9._+-]+$/.test(item)),
+      ),
+    ];
+    if (clean.length === 0) {
+      throw new HttpError(400, 'Nama paket tidak valid.');
+    }
+    const logs: string[] = [];
+    const emit = (line: string): void => {
+      logs.push(line);
+      onLine(line);
+    };
+    emit(`Memasang paket: ${clean.join(', ')}...`);
+    const code = await new Promise<number>((resolve) => {
+      let child: ChildProcess;
+      try {
+        child = spawn('apk', ['add', '--no-cache', ...clean], {
+          env: { ...process.env, PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (error) {
+        emit(`ERROR: ${safeMessage(error)}`);
+        resolve(1);
+        return;
+      }
+      const feed = (buf: Buffer): void => {
+        for (const line of buf.toString('utf8').split(/\r?\n/)) {
+          if (line.trim()) emit(line);
+        }
+      };
+      child.stdout?.on('data', feed);
+      child.stderr?.on('data', feed);
+      child.on('error', (error) => {
+        emit(`ERROR: ${safeMessage(error)}`);
+        resolve(1);
+      });
+      child.on('close', (exitCode) => resolve(typeof exitCode === 'number' ? exitCode : 1));
+    });
+    this.statusCache = null;
+    if (code === 0) emit(`Paket selesai dipasang (${clean.join(', ')}).`);
+    else emit(`Gagal memasang paket (kode keluar ${code}).`);
+    return { ok: code === 0, code, packages: clean, logs };
+  }
+
+  async installTool(
+    toolId: string,
+    onLine: (line: string) => void = () => {},
+  ): Promise<{ ok: boolean; code: number; packages: string[]; logs: string[] }> {
+    const id = toolId as RuntimeToolId;
+    if (id === 'shell') return this.installPackages(['bash'], onLine);
+    const pkgs = TOOL_PACKAGES[id];
+    if (!pkgs) throw new HttpError(400, `Runtime "${toolId}" tidak dikenal.`);
+    return this.installPackages(pkgs, onLine);
   }
 
   async missingRequirements(egg: Egg): Promise<RuntimeTool[]> {
@@ -250,10 +440,13 @@ export class LocalRuntime {
   async requireEggRuntime(egg: Egg): Promise<void> {
     const missing = await this.missingRequirements(egg);
     if (missing.length === 0) return;
+    const pm = detectPackageManager();
+    // Inside our bundled Alpine environment we can auto-install during runInstall(), so don't block creation!
+    if (pm === 'apk') return;
     const detail = missing.map((tool) => `${tool.label} (${tool.hint})`).join(', ');
     throw new HttpError(
       503,
-      `Runtime ${RUNTIME_LABELS[egg.runtime] || egg.runtime} belum lengkap: ${detail}. Pasang dulu di Termux, lalu coba lagi.`,
+      `Runtime ${RUNTIME_LABELS[egg.runtime] || egg.runtime} belum lengkap: ${detail}. Pasang di menu Pengaturan > Runtime Lokal.`,
     );
   }
 
@@ -297,6 +490,7 @@ export class LocalRuntime {
     env.NEXT_TELEMETRY_DISABLED = '1';
     env.NO_COLOR = '1';
     env.TERM = 'xterm-256color';
+    env.PATH = env.PATH || '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
     for (const [key, value] of Object.entries(server.variables || {})) {
       env[key] = value === undefined || value === null ? '' : String(value);
     }
@@ -314,10 +508,78 @@ export class LocalRuntime {
     return { cmd: this.shellPath, args: ['-lc', script] };
   }
 
-  private normalizeScript(script: string): string {
-    return String(script || '')
-      .replace(/\/mnt\/server/g, '.')
-      .replace(/\/home\/container/g, '.');
+  private buildAptCompatPreamble(): string {
+    const mappingLines = Object.entries(DEBIAN_TO_ALPINE)
+      .map(([deb, alpineList]) => `      "${deb}") pkgs="$pkgs ${alpineList.join(' ')}" ;;`)
+      .join('\n');
+    return `
+__xeltrha_apt() {
+  cmd="$1"; shift
+  case "$cmd" in
+    update|clean|autoremove|autoclean|list) return 0 ;;
+    install|upgrade)
+      pkgs=""
+      for arg in "$@"; do
+        case "$arg" in
+          -*) continue ;;
+          *=*) arg="\${arg%%=*}" ;;
+        esac
+        case "$arg" in
+${mappingLines}
+          *) pkgs="$pkgs $arg" ;;
+        esac
+      done
+      if [ -n "$(echo "$pkgs" | tr -d ' ')" ]; then
+        echo "[xeltrha] Menjalankan apk add --no-cache$pkgs (pengganti apt-get)"
+        apk add --no-cache $pkgs || echo "[xeltrha] Peringatan: sebagian paket opsional gagal dipasang, melanjutkan..."
+      fi
+      return 0
+      ;;
+    *) return 0 ;;
+  esac
+}
+if ! command -v apt-get >/dev/null 2>&1; then
+  apt-get() { __xeltrha_apt "$@"; }
+fi
+if ! command -v apt >/dev/null 2>&1; then
+  apt() { __xeltrha_apt "$@"; }
+fi
+`;
+  }
+
+  private normalizeScript(script: string, volumeDir?: string, forInstall = false): string {
+    let cleaned = String(script || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const target = volumeDir ? volumeDir.replace(/\\/g, '/') : '.';
+    cleaned = cleaned.replace(/\/mnt\/server/g, target).replace(/\/home\/container/g, target);
+    // Strip leading bash shebang because we invoke with our resolved shell directly.
+    cleaned = cleaned.replace(/^#![^\n]*\n/, '');
+    if (forInstall && detectPackageManager() === 'apk' && /\bapt(-get)?\s+/.test(cleaned)) {
+      cleaned = `${this.buildAptCompatPreamble()}\n${cleaned}`;
+    }
+    return cleaned;
+  }
+
+  private async ensureScriptTools(script: string, log: (line: string) => void): Promise<void> {
+    if (detectPackageManager() !== 'apk') return;
+    const checks: Array<{ pattern: RegExp; cmd: string; pkgs: string[] }> = [
+      { pattern: /\bgit\b/, cmd: 'git', pkgs: ['git'] },
+      { pattern: /\bcurl\b/, cmd: 'curl', pkgs: ['curl', 'ca-certificates'] },
+      { pattern: /\bwget\b/, cmd: 'wget', pkgs: ['wget', 'ca-certificates'] },
+      { pattern: /\bbash\b/, cmd: 'bash', pkgs: ['bash'] },
+      { pattern: /\bunzip\b/, cmd: 'unzip', pkgs: ['unzip'] },
+      { pattern: /\bzip\b/, cmd: 'zip', pkgs: ['zip'] },
+      { pattern: /\bjq\b/, cmd: 'jq', pkgs: ['jq'] },
+    ];
+    const needed = new Set<string>();
+    for (const check of checks) {
+      if (check.pattern.test(script) && !probe(check.cmd, ['--version']) && !probe('which', [check.cmd])) {
+        for (const pkg of check.pkgs) needed.add(pkg);
+      }
+    }
+    if (needed.size > 0) {
+      log(`Menyiapkan dependensi installer: ${[...needed].join(', ')}...`);
+      await this.installPackages([...needed], log);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -563,12 +825,21 @@ export class LocalRuntime {
       const missing = await this.missingRequirements(egg);
       if (!this.isCurrent(serverId, token)) return;
       if (missing.length > 0) {
-        const detail = missing.map((tool) => `${tool.label} (${tool.hint})`).join(', ');
-        throw new Error(`Runtime belum terpasang: ${detail}`);
+        if (detectPackageManager() === 'apk') {
+          const pkgs = [...new Set(missing.flatMap((tool) => tool.packages || []))];
+          log(`Memasang runtime yang dibutuhkan egg "${egg.name}": ${pkgs.join(', ')}...`);
+          const res = await this.installPackages(pkgs, log);
+          if (!res.ok) {
+            throw new Error(`Gagal memasang runtime otomatis (${pkgs.join(', ')}).`);
+          }
+        } else {
+          const detail = missing.map((tool) => `${tool.label} (${tool.hint})`).join(', ');
+          throw new Error(`Runtime belum terpasang: ${detail}`);
+        }
       }
 
       this.ensureCacheDirs();
-      this.files.ensureVolume(server.id);
+      const volumeDir = this.files.ensureVolume(server.id);
       const vars = this.templateVars(server);
 
       if (egg.files.length > 0) {
@@ -579,7 +850,11 @@ export class LocalRuntime {
         }
       }
 
-      const script = this.normalizeScript(resolveTemplate(egg.install.script, vars));
+      const rawScript = resolveTemplate(egg.install.script, vars);
+      await this.ensureScriptTools(rawScript, log);
+      if (!this.isCurrent(serverId, token)) return;
+
+      const script = this.normalizeScript(rawScript, volumeDir, true);
       log(`Menjalankan instalasi langsung di perangkat ini (${RUNTIME_LABELS[egg.runtime] || egg.runtime})...`);
       const code = await this.runScript(server, script, log);
       if (!this.isCurrent(serverId, token)) return;

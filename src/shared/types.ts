@@ -2,7 +2,16 @@ export type Role = 'admin' | 'user';
 
 export type EggRuntime = 'node' | 'python' | 'java' | 'shell';
 
-export type RuntimeToolId = 'node' | 'npm' | 'python' | 'java' | 'javac' | 'git' | 'shell';
+export type RuntimeToolId =
+  | 'node'
+  | 'npm'
+  | 'python'
+  | 'java'
+  | 'javac'
+  | 'git'
+  | 'curl'
+  | 'build'
+  | 'shell';
 
 export interface RuntimeTool {
   id: RuntimeToolId;
@@ -10,6 +19,8 @@ export interface RuntimeTool {
   available: boolean;
   version?: string;
   hint: string;
+  installable?: boolean;
+  packages?: string[];
 }
 
 export interface RuntimeStatus {
@@ -17,6 +28,8 @@ export interface RuntimeStatus {
   platform: string;
   arch: string;
   shell: string;
+  environment?: string;
+  packageManager?: 'apk' | 'apt' | 'pkg' | 'none';
   tools: RuntimeTool[];
   error?: string;
 }
@@ -207,6 +220,7 @@ export interface AuthStatus {
   panelName: string;
   defaultAdmin: boolean;
   version: string;
+  authRequired?: boolean;
 }
 
 export interface LoginResponse {

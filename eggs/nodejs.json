@@ -5,7 +5,7 @@
   "description": "Jalankan aplikasi Node.js langsung di perangkat dengan node dan npm. Cocok untuk bot, API, dan web server.",
   "icon": "node",
   "author": "Xeltrha",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "runtime": "node",
   "dockerImages": [
     { "label": "Node.js lokal", "image": "node" }
@@ -33,7 +33,7 @@
   ],
   "install": {
     "image": "node",
-    "script": "set -e\ncommand -v node >/dev/null 2>&1 || { echo 'Node.js tidak ditemukan. Pasang dulu: pkg install nodejs-lts'; exit 1; }\ncommand -v npm >/dev/null 2>&1 || { echo 'npm tidak ditemukan. Pasang dulu: pkg install nodejs-lts'; exit 1; }\nif [ -f package.json ]; then\n  echo 'Memasang dependensi...'\n  npm install --omit=dev --no-audit --no-fund\nfi\necho 'Instalasi selesai.'"
+    "script": "set -e\ncommand -v node >/dev/null 2>&1 || { echo 'Node.js tidak ditemukan. Pasang lewat menu Pengaturan > Runtime Lokal.'; exit 1; }\ncommand -v npm >/dev/null 2>&1 || { echo 'npm tidak ditemukan. Pasang lewat menu Pengaturan > Runtime Lokal.'; exit 1; }\nif [ -f package.json ]; then\n  echo 'Memasang dependensi npm...'\n  npm install --omit=dev --no-audit --no-fund\nfi\necho 'Instalasi Node.js selesai.'"
   },
   "files": [
     {
@@ -42,7 +42,7 @@
     },
     {
       "path": "index.js",
-      "content": "const http = require('http');\nconst port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);\n\nconst server = http.createServer((req, res) => {\n  res.writeHead(200, { 'Content-Type': 'application/json' });\n  res.end(JSON.stringify({ app: 'Xeltrha Panel', runtime: 'Node.js', status: 'online' }, null, 2));\n});\n\nserver.listen(port, '0.0.0.0', () => {\n  console.log(`Node.js server berjalan di port ${port}`);\n});\n"
+      "content": "const http = require('http');\nconst port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);\n\nconst server = http.createServer((req, res) => {\n  res.writeHead(200, { 'Content-Type': 'application/json' });\n  res.end(JSON.stringify({\n    app: 'Xeltrha Panel',\n    runtime: 'Node.js',\n    node: process.version,\n    platform: process.platform + '/' + process.arch,\n    status: 'online'\n  }, null, 2));\n});\n\nserver.listen(port, '0.0.0.0', () => {\n  console.log(`Node.js server berjalan di http://127.0.0.1:${port}`);\n});\n"
     },
     {
       "path": ".gitignore",

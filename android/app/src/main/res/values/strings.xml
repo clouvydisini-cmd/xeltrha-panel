@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Xeltrha Panel</string>
+    <string name="notif_channel_name">Server Lokal Xeltrha</string>
+    <string name="notif_channel_desc">Menjaga Node.js dan server lokal tetap berjalan di latar belakang</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#070B14</color>
+    <color name="bg_card">#0F1728</color>
+    <color name="border_subtle">#1E2C46</color>
+    <color name="accent_teal">#22D3C5</color>
+    <color name="text_primary">#E7EEFC</color>
+    <color name="text_muted">#8A9BB8</color>
+    <color name="danger">#F87171</color>
+</resources>

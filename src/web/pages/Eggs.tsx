@@ -356,9 +356,10 @@ export default function Eggs() {
           <div className="alert alert-info">
             <Info size={17} />
             <span>
-              Egg Pterodactyl didukung untuk impor: startup, variabel, file awal, dan skrip instalasi
-              akan dipetakan ke runtime lokal. Egg yang memakai perintah khusus container (misalnya
-              apt-get atau apk) mungkin perlu disesuaikan agar jalan di Termux.
+              Egg Pterodactyl (PTDL v1/v2) untuk Node.js, Python, Java, dan lainnya didukung penuh:
+              startup, variabel, file awal, dan skrip instalasi dipetakan otomatis ke lingkungan
+              Alpine Linux bawaan. Perintah <code>apt-get</code> dan <code>apk add</code> di skrip
+              instalasi otomatis diterjemahkan.
             </span>
           </div>
           {importError && (

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
-import type { SafeUser } from '../shared/types';
+import type { AuthStatus, SafeUser } from '../shared/types';
 import { api, clearToken, getToken, setToken } from './api';
 import Layout from './components/Layout';
 import { LogoMark } from './components/Logo';
@@ -17,6 +17,7 @@ import Settings from './pages/Settings';
 export interface AuthContextValue {
   user: SafeUser;
   token: string;
+  authRequired: boolean;
   logout: () => void;
   refreshUser: () => Promise<void>;
 }
@@ -32,30 +33,43 @@ export function useAuth(): AuthContextValue {
 export default function App() {
   const [user, setUser] = useState<SafeUser | null>(null);
   const [token, setTokenState] = useState<string>(() => getToken() || '');
+  const [authRequired, setAuthRequired] = useState(false);
   const [checking, setChecking] = useState(true);
 
   useEffect(() => {
-    const saved = getToken();
-    if (!saved) {
-      setChecking(false);
-      return;
-    }
     let active = true;
-    api<{ user: SafeUser }>('/api/auth/me')
-      .then((response) => {
+    const bootstrap = async (): Promise<void> => {
+      let required = false;
+      try {
+        const status = await api<AuthStatus>('/api/auth/status');
+        required = Boolean(status.authRequired);
+      } catch {
+        // Default to localhost no-login mode if status fails briefly.
+      }
+      if (!active) return;
+      setAuthRequired(required);
+
+      const saved = getToken();
+      if (required && !saved) {
+        setChecking(false);
+        return;
+      }
+
+      try {
+        const response = await api<{ user: SafeUser }>('/api/auth/me');
         if (!active) return;
         setUser(response.user);
-        setTokenState(saved);
-      })
-      .catch(() => {
+        setTokenState(saved || '');
+      } catch {
         if (!active) return;
         clearToken();
         setTokenState('');
         setUser(null);
-      })
-      .finally(() => {
+      } finally {
         if (active) setChecking(false);
-      });
+      }
+    };
+    void bootstrap();
     return () => {
       active = false;
     };
@@ -80,8 +94,8 @@ export default function App() {
   const logout = useCallback(() => {
     clearToken();
     setTokenState('');
-    setUser(null);
-  }, []);
+    if (authRequired) setUser(null);
+  }, [authRequired]);
 
   const refreshUser = useCallback(async () => {
     const response = await api<{ user: SafeUser }>('/api/auth/me');
@@ -93,7 +107,7 @@ export default function App() {
       <div className="app-loader">
         <LogoMark size={56} />
         <Loader2 size={22} className="spin" />
-        <span>Memeriksa sesi...</span>
+        <span>Menyiapkan Xeltrha Panel...</span>
       </div>
     );
   }
@@ -101,7 +115,7 @@ export default function App() {
   if (!user) return <Login onLogin={handleLogin} />;
 
   return (
-    <AuthContext.Provider value={{ user, token, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, authRequired, logout, refreshUser }}>
       <Routes>
         <Route element={<Layout />}>
           <Route path="/" element={<Dashboard />} />

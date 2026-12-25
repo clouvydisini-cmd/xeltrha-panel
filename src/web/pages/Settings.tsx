@@ -3,15 +3,17 @@ import {
   AlertTriangle,
   Boxes,
   CheckCircle2,
+  Download,
   FolderOpen,
   Info,
   KeyRound,
   Loader2,
+  PackagePlus,
   RefreshCw,
   ShieldCheck,
   UserRound,
 } from 'lucide-react';
-import type { RuntimeStatus } from '../../shared/types';
+import type { RuntimeStatus, RuntimeTool } from '../../shared/types';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../App';
 import { useToast } from '../components/Toast';
@@ -22,11 +24,20 @@ interface SettingsInfo {
   version: string;
   dataDir: string;
   defaultAdmin: boolean;
+  authRequired?: boolean;
+  runtime: RuntimeStatus;
+}
+
+interface InstallResponse {
+  ok: boolean;
+  code: number;
+  packages: string[];
+  logs: string[];
   runtime: RuntimeStatus;
 }
 
 export default function Settings() {
-  const { user, refreshUser } = useAuth();
+  const { user, authRequired, refreshUser } = useAuth();
   const toast = useToast();
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -35,6 +46,9 @@ export default function Settings() {
   const [passwordError, setPasswordError] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [refreshingRuntime, setRefreshingRuntime] = useState(false);
+  const [installingId, setInstallingId] = useState<string | null>(null);
+  const [customPackages, setCustomPackages] = useState('');
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
 
   const load = useCallback(async (forceRuntime = false): Promise<void> => {
     try {
@@ -50,6 +64,51 @@ export default function Settings() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const installTool = async (tool: RuntimeTool): Promise<void> => {
+    if (installingId) return;
+    setInstallingId(tool.id);
+    setInstallLogs([`Menyiapkan instalasi ${tool.label}...`]);
+    try {
+      const res = await api<InstallResponse>('/api/runtime/install', {
+        method: 'POST',
+        body: { toolId: tool.id },
+      });
+      setInstallLogs(res.logs || []);
+      setInfo((prev) => (prev ? { ...prev, runtime: res.runtime } : prev));
+      toast.push(`${tool.label} berhasil dipasang.`, 'success');
+    } catch (caught) {
+      const msg = errorMessage(caught, `Gagal memasang ${tool.label}.`);
+      setInstallLogs((prev) => [...prev, `ERROR: ${msg}`]);
+      toast.push(msg, 'error');
+    } finally {
+      setInstallingId(null);
+    }
+  };
+
+  const installCustom = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    const trimmed = customPackages.trim();
+    if (!trimmed || installingId) return;
+    setInstallingId('custom');
+    setInstallLogs([`Menjalankan apk add --no-cache ${trimmed}...`]);
+    try {
+      const res = await api<InstallResponse>('/api/runtime/install', {
+        method: 'POST',
+        body: { packages: trimmed },
+      });
+      setInstallLogs(res.logs || []);
+      setInfo((prev) => (prev ? { ...prev, runtime: res.runtime } : prev));
+      setCustomPackages('');
+      toast.push(`Paket berhasil dipasang: ${res.packages.join(', ')}`, 'success');
+    } catch (caught) {
+      const msg = errorMessage(caught, 'Gagal memasang paket.');
+      setInstallLogs((prev) => [...prev, `ERROR: ${msg}`]);
+      toast.push(msg, 'error');
+    } finally {
+      setInstallingId(null);
+    }
+  };
 
   const changePassword = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -87,114 +146,27 @@ export default function Settings() {
   };
 
   const runtimeReady = Boolean(info?.runtime.available);
+  const canInstallApk = info?.runtime.packageManager === 'apk';
+  const showAuthSection = Boolean(authRequired);
 
   return (
     <div className="stack-lg">
       <div className="page-head">
         <div>
           <h1>Pengaturan</h1>
-          <p>Profil akun, keamanan, dan informasi runtime lokal untuk panel ini.</p>
+          <p>Lingkungan Linux bawaan, manajer paket, dan informasi panel lokal.</p>
         </div>
       </div>
 
       <div className="settings-grid">
         <div className="stack-md">
           <section className="card">
-            <h2 className="card-title">Profil</h2>
-            <p className="card-sub">Informasi akun yang sedang masuk.</p>
-            <div className="profile-row">
-              <div className={`avatar avatar-lg ${user.role === 'admin' ? 'avatar-admin' : ''}`}>
-                {user.username.slice(0, 1).toUpperCase()}
-              </div>
-              <div className="profile-info">
-                <strong>{user.username}</strong>
-                <span>{user.email}</span>
-                <div className="chip-row">
-                  <span className={`pill ${user.role === 'admin' ? 'pill-teal' : 'pill-muted'}`}>
-                    {user.role === 'admin' ? <ShieldCheck size={13} /> : <UserRound size={13} />}
-                    {roleLabel(user.role)}
-                  </span>
-                  <span className="chip">Dibuat {formatDate(user.createdAt, false)}</span>
-                </div>
-              </div>
-            </div>
-            <dl className="info-list">
-              <div>
-                <dt>Terakhir masuk</dt>
-                <dd>{user.lastLoginAt ? formatDate(user.lastLoginAt) : '-'}</dd>
-              </div>
-              <div>
-                <dt>ID pengguna</dt>
-                <dd>
-                  <code className="code-chip">{user.id}</code>
-                </dd>
-              </div>
-            </dl>
-          </section>
-
-          <section className="card">
-            <h2 className="card-title">Ubah Kata Sandi</h2>
-            <p className="card-sub">
-              Gunakan minimal 8 karakter. Jika masih memakai password bawaan, segera ganti sekarang.
-            </p>
-            {passwordError && (
-              <div className="alert alert-danger" role="alert">
-                <AlertTriangle size={17} />
-                <span>{passwordError}</span>
-              </div>
-            )}
-            <form className="stack-md" onSubmit={changePassword}>
-              <label className="field">
-                <span className="field-label">Kata sandi saat ini</span>
-                <input
-                  type="password"
-                  className="input"
-                  value={currentPassword}
-                  onChange={(event) => setCurrentPassword(event.target.value)}
-                  autoComplete="current-password"
-                  placeholder="Masukkan kata sandi saat ini"
-                />
-              </label>
-              <div className="form-grid-2">
-                <label className="field">
-                  <span className="field-label">Kata sandi baru</span>
-                  <input
-                    type="password"
-                    className="input"
-                    value={newPassword}
-                    onChange={(event) => setNewPassword(event.target.value)}
-                    autoComplete="new-password"
-                    placeholder="Minimal 8 karakter"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field-label">Ulangi kata sandi baru</span>
-                  <input
-                    type="password"
-                    className="input"
-                    value={confirmPassword}
-                    onChange={(event) => setConfirmPassword(event.target.value)}
-                    autoComplete="new-password"
-                    placeholder="Ketik ulang kata sandi baru"
-                  />
-                </label>
-              </div>
-              <div>
-                <button type="submit" className="btn btn-primary" disabled={savingPassword}>
-                  {savingPassword ? <Loader2 size={16} className="spin" /> : <KeyRound size={16} />}
-                  {savingPassword ? 'Menyimpan...' : 'Simpan Kata Sandi'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-
-        <div className="stack-md">
-          <section className="card">
             <div className="card-head-row">
               <div>
-                <h2 className="card-title">Runtime Lokal</h2>
-                <p className="card-sub">Server berjalan langsung di perangkat ini, tanpa Docker atau VPS.</p>
+                <h2 className="card-title">Runtime & Paket</h2>
+                <p className="card-sub">
+                  Server berjalan langsung di lingkungan Linux perangkat ini, tanpa Termux atau Docker.
+                </p>
               </div>
               <button
                 type="button"
@@ -217,7 +189,7 @@ export default function Settings() {
                 <strong>{runtimeReady ? 'Runtime lokal siap' : 'Runtime lokal tidak tersedia'}</strong>
                 <span>
                   {runtimeReady
-                    ? `Shell ${info?.runtime.shell} · ${info?.runtime.platform}/${info?.runtime.arch}`
+                    ? `${info?.runtime.environment || info?.runtime.platform} · ${info?.runtime.arch} · ${info?.runtime.shell}`
                     : info?.runtime.error || 'Memeriksa runtime lokal...'}
                 </span>
               </div>
@@ -231,12 +203,28 @@ export default function Settings() {
                       <span>
                         {tool.available
                           ? tool.version || 'Terpasang'
-                          : `Belum terpasang · jalankan: ${tool.hint}`}
+                          : `Belum terpasang · ${tool.hint}`}
                       </span>
                     </div>
-                    <span className={`pill ${tool.available ? 'pill-teal' : 'pill-muted'}`}>
-                      {tool.available ? 'Siap' : 'Belum ada'}
-                    </span>
+                    {!tool.available && tool.installable ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={Boolean(installingId)}
+                        onClick={() => void installTool(tool)}
+                      >
+                        {installingId === tool.id ? (
+                          <Loader2 size={14} className="spin" />
+                        ) : (
+                          <Download size={14} />
+                        )}
+                        {installingId === tool.id ? 'Memasang...' : 'Pasang'}
+                      </button>
+                    ) : (
+                      <span className={`pill ${tool.available ? 'pill-teal' : 'pill-muted'}`}>
+                        {tool.available ? 'Siap' : 'Belum ada'}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -244,21 +232,63 @@ export default function Settings() {
             {info && runtimeReady ? (
               <p className="success-line">
                 <CheckCircle2 size={16} />
-                Panel siap membuat dan menjalankan server di perangkat ini.
+                Panel siap membuat dan menjalankan server Node.js maupun egg Pterodactyl lainnya.
               </p>
             ) : null}
-            <p className="muted small">
-              Egg membutuhkan runtime yang sesuai. Di Termux, pasang dengan{' '}
-              <code>pkg install nodejs-lts python openjdk-21 git</code> sesuai kebutuhan.
-            </p>
-          </section>
 
+            {canInstallApk && (
+              <form className="stack-sm" onSubmit={installCustom} style={{ marginTop: 16 }}>
+                <label className="field">
+                  <span className="field-label">Pasang paket Alpine kustom (apk add)</span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      type="text"
+                      className="input mono"
+                      value={customPackages}
+                      onChange={(event) => setCustomPackages(event.target.value)}
+                      placeholder="contoh: ffmpeg sqlite jq unzip"
+                      disabled={Boolean(installingId)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-secondary"
+                      disabled={Boolean(installingId) || !customPackages.trim()}
+                    >
+                      {installingId === 'custom' ? (
+                        <Loader2 size={15} className="spin" />
+                      ) : (
+                        <PackagePlus size={15} />
+                      )}
+                      Pasang
+                    </button>
+                  </div>
+                </label>
+              </form>
+            )}
+
+            {installLogs.length > 0 && (
+              <pre className="code-block code-block-scroll" style={{ marginTop: 12, maxHeight: 200 }}>
+                {installLogs.join('\n')}
+              </pre>
+            )}
+          </section>
+        </div>
+
+        <div className="stack-md">
           <section className="card">
             <h2 className="card-title">Tentang Panel</h2>
             <dl className="info-list">
               <div>
                 <dt>Nama panel</dt>
                 <dd>{info?.panelName || 'Xeltrha Panel'}</dd>
+              </div>
+              <div>
+                <dt>Mode akses</dt>
+                <dd>
+                  <span className="pill pill-teal">
+                    {showAuthSection ? 'Autentikasi aktif' : 'Localhost (tanpa login)'}
+                  </span>
+                </dd>
               </div>
               <div>
                 <dt>Versi</dt>
@@ -272,21 +302,90 @@ export default function Settings() {
                 </dd>
               </div>
             </dl>
-            {info?.defaultAdmin && (
-              <div className="alert alert-warning">
-                <ShieldCheck size={17} />
-                <span>Akun admin bawaan masih memakai password default. Ganti kata sandi di samping.</span>
-              </div>
-            )}
             <div className="alert alert-info">
               <Info size={17} />
               <span>
-                Xeltrha Panel adalah proyek independen dan tidak berafiliasi dengan Pterodactyl. Egg
-                kompatibel untuk impor, tetapi panel ini menjalankan proses langsung di perangkat
-                seperti Termux, tanpa isolasi container.
+                Xeltrha Panel berjalan sebagai aplikasi mandiri dengan lingkungan Linux Alpine
+                bawaan (via PRoot). Tidak perlu install Termux, VPS, atau Docker. Egg Pterodactyl
+                dapat diimpor langsung dan dijalankan di folder masing-masing server.
               </span>
             </div>
           </section>
+
+          {showAuthSection && (
+            <>
+              <section className="card">
+                <h2 className="card-title">Profil</h2>
+                <p className="card-sub">Informasi akun yang sedang masuk.</p>
+                <div className="profile-row">
+                  <div className={`avatar avatar-lg ${user.role === 'admin' ? 'avatar-admin' : ''}`}>
+                    {user.username.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="profile-info">
+                    <strong>{user.username}</strong>
+                    <span>{user.email}</span>
+                    <div className="chip-row">
+                      <span className={`pill ${user.role === 'admin' ? 'pill-teal' : 'pill-muted'}`}>
+                        {user.role === 'admin' ? <ShieldCheck size={13} /> : <UserRound size={13} />}
+                        {roleLabel(user.role)}
+                      </span>
+                      <span className="chip">Dibuat {formatDate(user.createdAt, false)}</span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="card">
+                <h2 className="card-title">Ubah Kata Sandi</h2>
+                {passwordError && (
+                  <div className="alert alert-danger" role="alert">
+                    <AlertTriangle size={17} />
+                    <span>{passwordError}</span>
+                  </div>
+                )}
+                <form className="stack-md" onSubmit={changePassword}>
+                  <label className="field">
+                    <span className="field-label">Kata sandi saat ini</span>
+                    <input
+                      type="password"
+                      className="input"
+                      value={currentPassword}
+                      onChange={(event) => setCurrentPassword(event.target.value)}
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span className="field-label">Kata sandi baru</span>
+                      <input
+                        type="password"
+                        className="input"
+                        value={newPassword}
+                        onChange={(event) => setNewPassword(event.target.value)}
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Ulangi kata sandi baru</span>
+                      <input
+                        type="password"
+                        className="input"
+                        value={confirmPassword}
+                        onChange={(event) => setConfirmPassword(event.target.value)}
+                        autoComplete="new-password"
+                      />
+                    </label>
+                  </div>
+                  <div>
+                    <button type="submit" className="btn btn-primary" disabled={savingPassword}>
+                      {savingPassword ? <Loader2 size={16} className="spin" /> : <KeyRound size={16} />}
+                      {savingPassword ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -6,26 +6,26 @@ import type { Store } from './store';
 
 const PTERO_INSTALLER_IMAGES: Record<string, string> = {
   alpine: 'alpine:3.20',
-  nodejs: 'node:22-bookworm',
-  node: 'node:22-bookworm',
-  python: 'python:3.12-bookworm',
-  java: 'eclipse-temurin:21-jdk',
+  nodejs: 'node:22-alpine',
+  node: 'node:22-alpine',
+  python: 'python:3.12-alpine',
+  java: 'eclipse-temurin:21-jdk-alpine',
   debian: 'debian:bookworm-slim',
   ubuntu: 'ubuntu:24.04',
   dotnet: 'mcr.microsoft.com/dotnet/sdk:8.0',
-  golang: 'golang:1.22-bookworm',
-  go: 'golang:1.22-bookworm',
-  ruby: 'ruby:3.3-bookworm',
-  rust: 'rust:1.85-bookworm',
+  golang: 'golang:1.22-alpine',
+  go: 'golang:1.22-alpine',
+  ruby: 'ruby:3.3-alpine',
+  rust: 'rust:1.85-alpine',
 };
 
 function guessIcon(name: string): string {
   const lower = String(name || '').toLowerCase();
   if (lower.includes('next')) return 'next';
-  if (lower.includes('node')) return 'node';
-  if (lower.includes('python')) return 'python';
-  if (lower.includes('java')) return 'java';
-  if (lower.includes('ubuntu')) return 'ubuntu';
+  if (lower.includes('node') || lower.includes('js') || lower.includes('ts') || lower.includes('bot')) return 'node';
+  if (lower.includes('python') || lower.includes('py')) return 'python';
+  if (lower.includes('java') || lower.includes('minecraft') || lower.includes('paper')) return 'java';
+  if (lower.includes('ubuntu') || lower.includes('alpine') || lower.includes('linux')) return 'ubuntu';
   return 'box';
 }
 
@@ -44,15 +44,19 @@ function inferRuntime(explicit: unknown, haystack: string): EggRuntime {
   const value = String(explicit || '').toLowerCase().trim();
   if ((RUNTIMES as string[]).includes(value)) return value as EggRuntime;
   const text = haystack.toLowerCase();
+  if (/\bnode(js)?\b|\bnpm\b|\bnpx\b|\byarn\b|\bpnpm\b|\bnext\b|\bts-node\b|\btsx\b/.test(text)) return 'node';
   if (/\bpython[0-9.]*\b|\bpip[0-9.]*\b|requirements\.txt/.test(text)) return 'python';
-  if (/\bjava\b|\bjavac\b|temurin|openjdk|jdk|jre/.test(text)) return 'java';
-  if (/\bnode(js)?\b|\bnpm\b|\bnext\b/.test(text)) return 'node';
+  if (/\bjava\b|\bjavac\b|temurin|openjdk|jdk|jre|\.jar\b/.test(text)) return 'java';
   return 'shell';
 }
 
 function asString(value: unknown, fallback = ''): string {
   if (value === undefined || value === null) return fallback;
   return typeof value === 'string' ? value : String(value);
+}
+
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
 function normalizeVariables(raw: unknown): EggVariable[] {
@@ -81,15 +85,41 @@ function normalizeFiles(raw: unknown): EggFile[] {
   const files: EggFile[] = [];
   for (const item of raw as Array<Record<string, unknown>>) {
     const filePath = asString(item?.path).replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!filePath) continue;
-    files.push({ path: filePath, content: asString(item?.content) });
+    if (!filePath || typeof item?.content !== 'string') continue;
+    files.push({ path: filePath, content: normalizeNewlines(item.content) });
+  }
+  return files;
+}
+
+function parseConfigFiles(rawConfigFiles: unknown): EggFile[] {
+  if (!rawConfigFiles) return [];
+  let obj: unknown = rawConfigFiles;
+  if (typeof rawConfigFiles === 'string') {
+    const trimmed = rawConfigFiles.trim();
+    if (!trimmed || trimmed === '{}') return [];
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
+  const files: EggFile[] = [];
+  for (const [filePath, value] of Object.entries(obj as Record<string, unknown>)) {
+    const cleanPath = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanPath) continue;
+    // Pterodactyl PTDL_v1/v2 often puts parser instructions like { parser: "properties", find: {...} } here.
+    // Only treat raw string values as initial files to write to disk.
+    if (typeof value === 'string') {
+      files.push({ path: cleanPath, content: normalizeNewlines(value) });
+    }
   }
   return files;
 }
 
 /**
- * Accepts the Xeltrha egg format and also raw Pterodactyl egg exports.
- * Pterodactyl nests, mounts and start configurations are ignored.
+ * Accepts the Xeltrha egg format and raw Pterodactyl egg exports (PTDL_v1 / PTDL_v2).
+ * Handles Pterodactyl startup, variables, docker_images, installation scripts, and raw config files.
  */
 export function normalizeEgg(raw: unknown): Egg {
   if (!raw || typeof raw !== 'object') throw new Error('Egg harus berupa objek JSON.');
@@ -113,26 +143,33 @@ export function normalizeEgg(raw: unknown): Egg {
       const value = asString(image).trim();
       if (value) dockerImages.push({ label, image: value });
     }
+  } else if (typeof input.image === 'string' && input.image.trim()) {
+    dockerImages.push({ label: input.image.trim(), image: input.image.trim() });
   }
 
   const variables = normalizeVariables(input.variables);
-  const startup = asString(input.startup).trim();
+  const startup = normalizeNewlines(asString(input.startup)).trim();
   if (!startup) throw new Error('Egg harus memiliki perintah startup.');
 
   let installImage = '';
   let installScript = '';
   if (input.install && typeof input.install === 'object') {
     installImage = asString(input.install.image).trim();
-    installScript = asString(input.install.script);
+    installScript = normalizeNewlines(asString(input.install.script));
   } else if (input.scripts?.installation && typeof input.scripts.installation === 'object') {
-    installScript = asString(input.scripts.installation.script);
+    installScript = normalizeNewlines(asString(input.scripts.installation.script));
     installImage = mapInstallerImage(asString(input.scripts.installation.container), installScript);
   }
-  const runtime = inferRuntime(
-    input.runtime || input.tool,
-    [startup, dockerImages.map((item) => `${item.label} ${item.image}`).join(' '), installImage, installScript]
-      .join(' '),
-  );
+
+  // Prioritize startup + images before falling back to install script keywords so e.g. Node.js eggs
+  // that happen to mention python3/make for node-gyp are still classified accurately as "node".
+  const primaryHaystack = [
+    startup,
+    dockerImages.map((item) => `${item.label} ${item.image}`).join(' '),
+    name,
+  ].join(' ');
+  const runtime = inferRuntime(input.runtime || input.tool, `${primaryHaystack} ${installImage}`);
+
   if (dockerImages.length === 0) {
     dockerImages.push({ label: `${runtime} lokal`, image: `native-${runtime}` });
   }
@@ -140,20 +177,22 @@ export function normalizeEgg(raw: unknown): Egg {
   if (!installScript.trim()) installScript = "echo 'Tidak ada skrip instalasi.'";
 
   let files = normalizeFiles(input.files);
-  if (files.length === 0 && input.config?.files && typeof input.config.files === 'object') {
-    files = Object.entries(input.config.files as Record<string, unknown>).map(([filePath, content]) => ({
-      path: filePath,
-      content: asString(content),
-    }));
+  if (files.length === 0 && input.config?.files !== undefined) {
+    files = parseConfigFiles(input.config.files);
   }
 
   const meta = input.meta && typeof input.meta === 'object' ? input.meta : {};
+  const categoryFallback =
+    typeof input.meta?.version === 'string' && /^PTDL_/i.test(input.meta.version)
+      ? 'Pterodactyl'
+      : 'Imported';
+
   return {
     id,
     name,
-    category: asString(input.category || meta.category, 'Imported').trim() || 'Imported',
+    category: asString(input.category || meta.category, categoryFallback).trim() || categoryFallback,
     description: asString(input.description, 'Egg yang diimpor ke Xeltrha Panel.'),
-    icon: slugify(asString(input.icon, '')) || guessIcon(name),
+    icon: slugify(asString(input.icon, '')) || guessIcon(`${name} ${startup}`),
     author: asString(input.author || meta.author, 'Tidak diketahui'),
     version: asString(input.version || meta.version, '1.0.0'),
     runtime,
@@ -197,11 +236,13 @@ export function loadBuiltinEggs(store: Store, log: (message: string) => void = (
     .filter((name) => name.toLowerCase().endsWith('.json'))
     .sort();
 
+  const activeBuiltinIds = new Set<string>();
   for (const fileName of files) {
     try {
       const raw = JSON.parse(fs.readFileSync(path.join(dir, fileName), 'utf8'));
       const egg = normalizeEgg(raw);
       egg.builtin = true;
+      activeBuiltinIds.add(egg.id);
       const existingIndex = store.data.eggs.findIndex((item) => item.id === egg.id);
       if (existingIndex >= 0) {
         const old = store.data.eggs[existingIndex];
@@ -215,6 +256,9 @@ export function loadBuiltinEggs(store: Store, log: (message: string) => void = (
       log(`Egg ${fileName} dilewati: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+
+  // Remove stale built-in eggs that are no longer bundled, while keeping all user-imported eggs.
+  store.data.eggs = store.data.eggs.filter((item) => !item.builtin || activeBuiltinIds.has(item.id));
   store.save();
 }
 

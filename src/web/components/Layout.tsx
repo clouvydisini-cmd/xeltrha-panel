@@ -40,7 +40,7 @@ function pageTitle(pathname: string): string {
 }
 
 export default function Layout() {
-  const { user, token, logout } = useAuth();
+  const { user, token, authRequired, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -83,7 +83,10 @@ export default function Layout() {
     navigate('/');
   };
 
-  const items = NAV_ITEMS.filter((item) => !item.adminOnly || user.role === 'admin');
+  const items = NAV_ITEMS.filter((item) => {
+    if (!authRequired && item.to === '/users') return false;
+    return !item.adminOnly || user.role === 'admin';
+  });
   const title = pageTitle(location.pathname);
 
   return (
@@ -125,18 +128,20 @@ export default function Layout() {
             <div className="sidebar-user">
               <div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div>
               <div className="sidebar-user-info">
-                <strong>{user.username}</strong>
-                <span>{roleLabel(user.role)}</span>
+                <strong>{authRequired ? user.username : 'Mode Lokal'}</strong>
+                <span>{authRequired ? roleLabel(user.role) : 'Tanpa login (localhost)'}</span>
               </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={handleLogout}
-                title="Keluar"
-                aria-label="Keluar"
-              >
-                <LogOut size={17} />
-              </button>
+              {authRequired && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={handleLogout}
+                  title="Keluar"
+                  aria-label="Keluar"
+                >
+                  <LogOut size={17} />
+                </button>
+              )}
             </div>
             <div className="sidebar-version">Xeltrha Panel v1.0.0</div>
           </div>

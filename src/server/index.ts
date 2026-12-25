@@ -171,6 +171,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   });
   const runtime = new LocalRuntime({ store, files, io, dataDir });
   const jwtSecret = store.data.settings.jwtSecret;
+  const authRequired = process.env.XELTRHA_REQUIRE_AUTH === '1';
+
+  const getLocalOwner = (): UserRecord => {
+    const admin = store.data.users.find((u) => u.role === 'admin') || store.data.users[0];
+    if (!admin) throw new Error('Akun lokal belum tersedia.');
+    return admin;
+  };
 
   // ---------------------------------------------------------------------------
   // Authentication helpers
@@ -184,19 +191,29 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   const requireAuth = (req: Request, res: Response, next: NextFunction): void => {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    if (token) {
+      try {
+        const payload = jwt.verify(token, jwtSecret) as { sub?: string };
+        const user = payload?.sub ? store.findUserById(String(payload.sub)) : undefined;
+        if (user) {
+          (req as AuthedRequest).authUser = user;
+          next();
+          return;
+        }
+      } catch {
+        // Fall through to local bypass or 401 below.
+      }
+    }
+    if (!authRequired) {
+      (req as AuthedRequest).authUser = getLocalOwner();
+      next();
+      return;
+    }
     if (!token) {
       res.status(401).json({ error: 'Sesi tidak ditemukan. Silakan masuk.' });
       return;
     }
-    try {
-      const payload = jwt.verify(token, jwtSecret) as { sub?: string };
-      const user = payload?.sub ? store.findUserById(String(payload.sub)) : undefined;
-      if (!user) throw new Error('Akun tidak ditemukan.');
-      (req as AuthedRequest).authUser = user;
-      next();
-    } catch {
-      res.status(401).json({ error: 'Sesi tidak valid atau sudah berakhir. Silakan masuk lagi.' });
-    }
+    res.status(401).json({ error: 'Sesi tidak valid atau sudah berakhir. Silakan masuk lagi.' });
   };
 
   const requireAdmin = (req: Request, res: Response, next: NextFunction): void => {
@@ -208,17 +225,27 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   };
 
   io.use((socket, next) => {
-    try {
-      const token = String(socket.handshake.auth?.token || '');
-      const payload = jwt.verify(token, jwtSecret) as { sub?: string };
-      const user = payload?.sub ? store.findUserById(String(payload.sub)) : undefined;
-      if (!user) return next(new Error('unauthorized'));
-      socket.data.userId = user.id;
-      socket.data.role = user.role;
-      return next();
-    } catch {
-      return next(new Error('unauthorized'));
+    const token = String(socket.handshake.auth?.token || '');
+    if (token) {
+      try {
+        const payload = jwt.verify(token, jwtSecret) as { sub?: string };
+        const user = payload?.sub ? store.findUserById(String(payload.sub)) : undefined;
+        if (user) {
+          socket.data.userId = user.id;
+          socket.data.role = user.role;
+          return next();
+        }
+      } catch {
+        // Fall through.
+      }
     }
+    if (!authRequired) {
+      const owner = getLocalOwner();
+      socket.data.userId = owner.id;
+      socket.data.role = owner.role;
+      return next();
+    }
+    return next(new Error('unauthorized'));
   });
 
   io.on('connection', (socket) => {
@@ -322,6 +349,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       panelName: store.data.settings.panelName,
       defaultAdmin: store.hasDefaultAdmin(),
       version: PANEL_VERSION,
+      authRequired,
     });
   });
 
@@ -381,7 +409,27 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         version: PANEL_VERSION,
         dataDir,
         defaultAdmin: store.hasDefaultAdmin(),
+        authRequired,
         runtime: await runtime.getStatus(req.query.refresh === '1'),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/runtime/install',
+    requireAuth,
+    requireAdmin,
+    wrap(async (req, res) => {
+      const toolId = String(req.body?.toolId || '').trim();
+      const rawPackages = req.body?.packages;
+      const result = toolId
+        ? await runtime.installTool(toolId)
+        : await runtime.installPackages(
+            Array.isArray(rawPackages) ? rawPackages.map(String) : String(rawPackages || '').split(/\s+/),
+          );
+      res.status(result.ok ? 200 : 500).json({
+        ...result,
+        runtime: await runtime.getStatus(true),
       });
     }),
   );
@@ -1277,8 +1325,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
 
   log(`Xeltrha Panel ${PANEL_VERSION} berjalan di http://${host === '0.0.0.0' ? 'localhost' : host}:${actualPort}`);
   log(`Data panel: ${dataDir}`);
-  if (store.hasDefaultAdmin()) {
+  if (authRequired && store.hasDefaultAdmin()) {
     log(`Login pertama: ${DEFAULT_ADMIN_USERNAME} / ${DEFAULT_ADMIN_PASSWORD} (segera ubah kata sandi di Settings)`);
+  } else if (!authRequired) {
+    log('Mode localhost aktif: panel terbuka langsung tanpa login.');
   }
 
   return {
