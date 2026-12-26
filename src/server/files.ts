@@ -67,6 +67,16 @@ export class FileService {
   ensureVolume(serverId: string): string {
     const dir = this.volumeDir(serverId);
     fs.mkdirSync(dir, { recursive: true });
+    // Pastikan npm tidak memblokir install script dependensi egg (Baileys/protobufjs, dll.).
+    try {
+      fs.writeFileSync(
+        path.join(dir, '.npmrc'),
+        'dangerously-allow-all-scripts=true\nallow-git=all\nallow-remote=all\n',
+        'utf8',
+      );
+    } catch {
+      // ignore; env var / shell wrapper tetap mencoba
+    }
     return dir;
   }
 

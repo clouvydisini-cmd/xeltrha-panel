@@ -459,8 +459,19 @@ export class LocalRuntime {
   }
 
   private ensureCacheDirs(): void {
+    const cacheRoot = path.join(this.dataDir, '.cache');
     for (const dir of ['npm', 'pip', 'xdg']) {
-      fs.mkdirSync(path.join(this.dataDir, '.cache', dir), { recursive: true });
+      fs.mkdirSync(path.join(cacheRoot, dir), { recursive: true });
+    }
+    // npmrc global agar install script dependensi tidak diblokir walaupun env var tidak terbaca.
+    try {
+      fs.writeFileSync(
+        path.join(cacheRoot, 'npmrc'),
+        'dangerously-allow-all-scripts=true\nallow-git=all\nallow-remote=all\n',
+        'utf8',
+      );
+    } catch {
+      // ignore
     }
   }
 
@@ -483,6 +494,7 @@ export class LocalRuntime {
     }
     const cacheRoot = path.join(this.dataDir, '.cache');
     env.npm_config_cache = path.join(cacheRoot, 'npm');
+    env.NPM_CONFIG_USERCONFIG = path.join(cacheRoot, 'npmrc');
     // npm 12 memblokir dependensi dari git/URL secara default; egg seperti Baileys membutuhkannya.
     env.npm_config_allow_git = 'all';
     env.npm_config_allow_remote = 'all';
@@ -574,16 +586,42 @@ fi
     // Egg generic Node.js bawaan Pterodactyl membandingkan "${MAIN_FILE}" == "*.js" (glob terkutip
     // tidak pernah cocok, sehingga salah masuk ke cabang ts-node). Perbaiki agar memakai node.
     out = out.replace(/("?\$\{MAIN_FILE\}"?\s*==\s*)"\*(\.[A-Za-z0-9]+)"/g, '$1*$2');
+    // Bungkus npm agar install script dependensi tidak diblokir.
+    out = `${this.buildNpmCompatPreamble()}\n${out}`;
     return out;
+  }
+
+  private buildNpmCompatPreamble(): string {
+    return `
+__xeltrha_npm() {
+  case "$1" in
+    install|ci|i|add|update|up)
+      command npm "$@" --dangerously-allow-all-scripts --allow-git=all --allow-remote=all
+      ;;
+    *)
+      command npm "$@"
+      ;;
+  esac
+}
+if command -v npm >/dev/null 2>&1; then
+  npm() { __xeltrha_npm "$@"; }
+fi
+`;
   }
 
   private normalizeScript(script: string, volumeDir?: string, forInstall = false): string {
     let cleaned = this.normalizeContainerPaths(script, volumeDir);
     // Strip leading bash shebang because we invoke with our resolved shell directly.
     cleaned = cleaned.replace(/^#![^\n]*\n/, '');
-    if (forInstall && detectPackageManager() === 'apk' && /\bapt(-get)?\s+/.test(cleaned)) {
-      cleaned = `${this.buildAptCompatPreamble()}\n${cleaned}`;
+    const preambles: string[] = [];
+    if (detectPackageManager() === 'apk') {
+      if (forInstall && /\bapt(-get)?\s+/.test(cleaned)) preambles.push(this.buildAptCompatPreamble());
+      preambles.push(this.buildNpmCompatPreamble());
+    } else {
+      // Tetap bungkus npm agar flag disuntikkan meski bukan Alpine.
+      preambles.push(this.buildNpmCompatPreamble());
     }
+    if (preambles.length > 0) cleaned = `${preambles.join('\n')}\n${cleaned}`;
     return cleaned;
   }
 
