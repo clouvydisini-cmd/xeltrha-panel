@@ -158,7 +158,7 @@ export default function Layout() {
                 </button>
               )}
             </div>
-            <div className="sidebar-version">Xeltrha Panel v{version || '2.2.3'}</div>
+            <div className="sidebar-version">Xeltrha Panel v{version || '2.2.4'}</div>
           </div>
         </aside>
 

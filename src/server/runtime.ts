@@ -486,6 +486,9 @@ export class LocalRuntime {
     // npm 12 memblokir dependensi dari git/URL secara default; egg seperti Baileys membutuhkannya.
     env.npm_config_allow_git = 'all';
     env.npm_config_allow_remote = 'all';
+    // npm 11+ memblokir/memperingatkan install script dependensi secara default;
+    // egg seperti Baileys/protobufjs membutuhkannya, jadi izinkan semuanya.
+    env.npm_config_dangerously_allow_all_scripts = 'true';
     env.PIP_CACHE_DIR = path.join(cacheRoot, 'pip');
     env.XDG_CACHE_HOME = path.join(cacheRoot, 'xdg');
     env.PIP_BREAK_SYSTEM_PACKAGES = '1';

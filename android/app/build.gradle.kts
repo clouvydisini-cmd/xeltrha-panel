@@ -11,8 +11,8 @@ android {
         applicationId = "id.xeltrha.panel"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.2.3"
+        versionCode = 8
+        versionName = "2.2.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
