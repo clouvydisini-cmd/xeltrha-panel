@@ -296,6 +296,8 @@ class MainActivity : AppCompatActivity() {
                 "window.dispatchEvent(new Event('xeltrha:eggs-changed'))",
                 null,
             )
+            // Tampilkan lagi status pembaruan (mis. setelah kembali dari pengaturan izin).
+            UpdateManager.onResume(this)
         }
     }
 
@@ -327,6 +329,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        UpdateManager.dismissDialog()
         webView.destroy()
         super.onDestroy()
     }
