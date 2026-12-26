@@ -35,7 +35,7 @@ import { FileService, HttpError } from './files';
 import { LocalRuntime, RUNTIME_LABELS } from './runtime';
 import { safeMessage } from './util';
 
-export const PANEL_VERSION = '2.1.0';
+export const PANEL_VERSION = '2.2.0';
 
 export interface StartServerOptions {
   port?: number;
@@ -528,6 +528,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         egg = importEgg(store, raw);
       } catch (error) {
         throw new HttpError(400, safeMessage(error, 'Egg tidak valid.'));
+      }
+      const category = String(req.body?.category || '').trim();
+      if (category) {
+        egg.category = category.slice(0, 40);
+        store.save();
       }
       store.addActivity(
         (req as AuthedRequest).authUser,

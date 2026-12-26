@@ -64,17 +64,31 @@ export default function Servers() {
     }
   }, []);
 
+  const loadEggs = useCallback(async (): Promise<void> => {
+    try {
+      setEggs(await api<Egg[]>('/api/eggs'));
+    } catch {
+      // Daftar egg akan dimuat ulang saat dibutuhkan.
+    }
+  }, []);
+
   useEffect(() => {
     void loadServers();
-    api<Egg[]>('/api/eggs')
-      .then(setEggs)
-      .catch(() => {});
+    void loadEggs();
     api<{ runtime: RuntimeStatus }>('/api/settings')
       .then((response) => setRuntime(response.runtime))
       .catch(() => {});
     const timer = window.setInterval(() => void loadServers(), 5000);
     return () => window.clearInterval(timer);
-  }, [loadServers]);
+  }, [loadServers, loadEggs]);
+
+  useEffect(() => {
+    const onChange = (): void => {
+      void loadEggs();
+    };
+    window.addEventListener('xeltrha:eggs-changed', onChange);
+    return () => window.removeEventListener('xeltrha:eggs-changed', onChange);
+  }, [loadEggs]);
 
   useEffect(() => {
     if (!socket) return;

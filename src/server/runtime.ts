@@ -547,10 +547,32 @@ fi
 `;
   }
 
+  /**
+   * Egg Pterodactyl ditulis untuk image Docker (node/python/java di /usr/local/bin atau /opt/java).
+   * Di Alpine/PRoot/termux binari ada di PATH, jadi path tersebut diarahkan ke nama perintahnya.
+   */
+  private normalizeContainerPaths(input: string, volumeDir?: string): string {
+    let out = String(input || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (volumeDir) {
+      const target = volumeDir.replace(/\\/g, '/');
+      out = out.replace(/\/mnt\/server/g, target).replace(/\/home\/container/g, target);
+    }
+    out = out.replace(/\/usr\/local\/bin\/([A-Za-z0-9._+-]+)/g, '$1');
+    out = out.replace(/\/usr\/local\/openjdk-[A-Za-z0-9._-]+\/bin\/([A-Za-z0-9._+-]+)/g, '$1');
+    out = out.replace(/\/opt\/java\/openjdk\/bin\/([A-Za-z0-9._+-]+)/g, '$1');
+    return out;
+  }
+
+  private normalizeStartup(startup: string, volumeDir?: string): string {
+    let out = this.normalizeContainerPaths(startup, volumeDir).trim();
+    // Egg generic Node.js bawaan Pterodactyl membandingkan "${MAIN_FILE}" == "*.js" (glob terkutip
+    // tidak pernah cocok, sehingga salah masuk ke cabang ts-node). Perbaiki agar memakai node.
+    out = out.replace(/("?\$\{MAIN_FILE\}"?\s*==\s*)"\*(\.[A-Za-z0-9]+)"/g, '$1*$2');
+    return out;
+  }
+
   private normalizeScript(script: string, volumeDir?: string, forInstall = false): string {
-    let cleaned = String(script || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const target = volumeDir ? volumeDir.replace(/\\/g, '/') : '.';
-    cleaned = cleaned.replace(/\/mnt\/server/g, target).replace(/\/home\/container/g, target);
+    let cleaned = this.normalizeContainerPaths(script, volumeDir);
     // Strip leading bash shebang because we invoke with our resolved shell directly.
     cleaned = cleaned.replace(/^#![^\n]*\n/, '');
     if (forInstall && detectPackageManager() === 'apk' && /\bapt(-get)?\s+/.test(cleaned)) {
@@ -1001,7 +1023,8 @@ fi
     this.cpuSamples.delete(server.id);
 
     const vars = this.templateVars(server);
-    const startup = resolveTemplate(server.startup, vars).trim() || 'sleep infinity';
+    const rawStartup = resolveTemplate(server.startup, vars).trim() || 'sleep infinity';
+    const startup = this.normalizeStartup(rawStartup, volume);
     const { cmd, args } = this.shellCommand(startup);
     const env = this.buildEnv(server);
 
@@ -1125,12 +1148,14 @@ fi
     if (!this.pidAlive(server.pid)) throw new HttpError(409, 'Server sedang tidak berjalan.');
 
     this.appendConsole(server.id, `$ ${command}`);
+    const volume = this.files.ensureVolume(server.id);
+    const normalized = this.normalizeStartup(command, volume);
     await new Promise<void>((resolve) => {
-      const { cmd, args } = this.shellCommand(command);
+      const { cmd, args } = this.shellCommand(normalized);
       let child: ChildProcess;
       try {
         child = spawn(cmd, args, {
-          cwd: this.files.ensureVolume(server.id),
+          cwd: volume,
           env: this.buildEnv(server),
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,

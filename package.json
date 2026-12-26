@@ -1,6 +1,6 @@
 {
   "name": "xeltrha-panel",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Xeltrha Panel - panel lokal untuk menjalankan server aplikasi langsung di HP, seperti Termux, tanpa Docker.",
   "author": "Xeltrha",
   "license": "MIT",
@@ -71,12 +71,6 @@
       "dist-web/**/*",
       "build/icon.png",
       "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "eggs",
-        "to": "eggs"
-      }
     ],
     "win": {
       "target": [

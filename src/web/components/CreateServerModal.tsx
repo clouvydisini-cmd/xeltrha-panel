@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Loader2, Server as ServerIcon } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Download, Loader2, Server as ServerIcon } from 'lucide-react';
 import type { Egg, RuntimeStatus, ServerDetail } from '../../shared/types';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../App';
 import { EggIcon } from './EggIcon';
-import { missingRuntimeTools, runtimeLabel } from '../lib';
+import { missingRuntimeTools, nativeEggCatalogAvailable, openNativeEggCatalog, runtimeLabel } from '../lib';
 import { Modal } from './Modal';
 
 interface CreateServerModalProps {
@@ -40,6 +40,7 @@ const EMPTY_FORM: CreateForm = {
 export function CreateServerModal({ open, onClose, eggs, runtime, onCreated }: CreateServerModalProps) {
   const { user } = useAuth();
   const isAdmin = user.role === 'admin';
+  const hasNativeCatalog = nativeEggCatalogAvailable();
   const [step, setStep] = useState(0);
   const [selectedEggId, setSelectedEggId] = useState('');
   const [form, setForm] = useState<CreateForm>(EMPTY_FORM);
@@ -198,7 +199,25 @@ export function CreateServerModal({ open, onClose, eggs, runtime, onCreated }: C
     >
       {step === 0 ? (
         <div className="egg-picker">
-          {eggs.length === 0 && <p className="muted">Belum ada egg. Impor egg terlebih dahulu.</p>}
+          {hasNativeCatalog && (
+            <div className="egg-picker-toolbar">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => openNativeEggCatalog()}
+              >
+                <Download size={15} />
+                Instal Egg dari Katalog
+              </button>
+            </div>
+          )}
+          {eggs.length === 0 && (
+            <p className="muted">
+              {hasNativeCatalog
+                ? 'Belum ada egg. Tekan "Instal Egg dari Katalog" untuk mengambil egg dari Game, Aplikasi, Generic, atau Pelican.'
+                : 'Belum ada egg. Impor egg Pterodactyl (JSON) terlebih dahulu di menu Egg.'}
+            </p>
+          )}
           <div className="egg-picker-grid">
             {eggs.map((egg) => {
               const active = egg.id === selectedEggId;

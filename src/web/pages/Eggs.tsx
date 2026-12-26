@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Code2,
+  Download,
   FileCode2,
   Info,
   Loader2,
@@ -17,12 +18,13 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EggIcon } from '../components/EggIcon';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
-import { runtimeLabel } from '../lib';
+import { nativeEggCatalogAvailable, openNativeEggCatalog, runtimeLabel } from '../lib';
 
 export default function Eggs() {
   const { user } = useAuth();
   const toast = useToast();
   const isAdmin = user.role === 'admin';
+  const nativeCatalog = nativeEggCatalogAvailable();
   const [eggs, setEggs] = useState<Egg[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -49,6 +51,14 @@ export default function Eggs() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onChange = (): void => {
+      void load();
+    };
+    window.addEventListener('xeltrha:eggs-changed', onChange);
+    return () => window.removeEventListener('xeltrha:eggs-changed', onChange);
   }, [load]);
 
   const groups = useMemo(() => {
@@ -130,14 +140,29 @@ export default function Eggs() {
       <div className="page-head">
         <div>
           <h1>Egg & Runtime</h1>
-          <p>Template runtime yang menentukan file awal, perintah startup, dan skrip instalasi server.</p>
+          <p>
+            Template runtime yang menentukan file awal, perintah startup, dan skrip instalasi server.
+            Ambil egg dari katalog Game, Aplikasi, Generic, dan Pelican.
+          </p>
         </div>
-        {isAdmin && (
-          <button type="button" className="btn btn-primary" onClick={openImport}>
-            <Plus size={17} />
-            Impor Egg
-          </button>
-        )}
+        <div className="head-actions">
+          {nativeCatalog && (
+            <button type="button" className="btn btn-primary" onClick={() => openNativeEggCatalog()}>
+              <Download size={17} />
+              Instal dari Katalog
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              className={nativeCatalog ? 'btn btn-secondary' : 'btn btn-primary'}
+              onClick={openImport}
+            >
+              <Plus size={17} />
+              Impor JSON
+            </button>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -154,6 +179,31 @@ export default function Eggs() {
         <div className="page-loader">
           <Loader2 size={24} className="spin" />
           <span>Memuat egg...</span>
+        </div>
+      ) : eggs.length === 0 ? (
+        <div className="card empty-state">
+          <div className="empty-icon">
+            <Package size={24} />
+          </div>
+          <h3>Belum ada egg</h3>
+          <p>
+            {nativeCatalog
+              ? 'Ambil egg dari katalog Game, Aplikasi, Generic, dan Pelican, lalu pasang ke panel.'
+              : 'Egg bawaan sudah dihapus. Impor egg Pterodactyl (JSON), atau pasang dari katalog di aplikasi Android.'}
+          </p>
+          {nativeCatalog ? (
+            <button type="button" className="btn btn-primary" onClick={() => openNativeEggCatalog()}>
+              <Download size={16} />
+              Buka Katalog Egg
+            </button>
+          ) : (
+            isAdmin && (
+              <button type="button" className="btn btn-primary" onClick={openImport}>
+                <Plus size={16} />
+                Impor Egg
+              </button>
+            )
+          )}
         </div>
       ) : (
         groups.map(([category, items]) => (

@@ -169,3 +169,26 @@ export function activityTone(action: string): Tone {
 export function roleLabel(role: string): string {
   return role === 'admin' ? 'Administrator' : 'Pengguna';
 }
+
+interface NativeEggBridge {
+  openEggCatalog?: () => void;
+}
+
+function nativeEggBridge(): NativeEggBridge | null {
+  if (typeof window === 'undefined') return null;
+  return (window as Window & { XeltrhaNative?: NativeEggBridge }).XeltrhaNative || null;
+}
+
+/** True saat panel dibuka di dalam aplikasi Android (ada jembatan native). */
+export function nativeEggCatalogAvailable(): boolean {
+  const bridge = nativeEggBridge();
+  return Boolean(bridge && typeof bridge.openEggCatalog === 'function');
+}
+
+/** Buka layar native Katalog Egg di aplikasi Android. */
+export function openNativeEggCatalog(): boolean {
+  const bridge = nativeEggBridge();
+  if (!bridge || typeof bridge.openEggCatalog !== 'function') return false;
+  bridge.openEggCatalog();
+  return true;
+}

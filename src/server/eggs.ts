@@ -226,38 +226,37 @@ export function loadBuiltinEggs(store: Store, log: (message: string) => void = (
       return false;
     }
   });
-  if (!dir) {
-    log('Folder eggs bawaan tidak ditemukan; memakai egg yang tersimpan di database.');
-    return;
-  }
-
-  const files = fs
-    .readdirSync(dir)
-    .filter((name) => name.toLowerCase().endsWith('.json'))
-    .sort();
+  const files = dir
+    ? fs
+        .readdirSync(dir)
+        .filter((name) => name.toLowerCase().endsWith('.json'))
+        .sort()
+    : [];
 
   const activeBuiltinIds = new Set<string>();
-  for (const fileName of files) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, fileName), 'utf8'));
-      const egg = normalizeEgg(raw);
-      egg.builtin = true;
-      activeBuiltinIds.add(egg.id);
-      const existingIndex = store.data.eggs.findIndex((item) => item.id === egg.id);
-      if (existingIndex >= 0) {
-        const old = store.data.eggs[existingIndex];
-        egg.createdAt = old.createdAt || egg.createdAt;
-        egg.builtin = old.builtin === false ? false : true;
-        store.data.eggs[existingIndex] = egg;
-      } else {
-        store.data.eggs.push(egg);
+  if (dir) {
+    for (const fileName of files) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, fileName), 'utf8'));
+        const egg = normalizeEgg(raw);
+        egg.builtin = true;
+        activeBuiltinIds.add(egg.id);
+        const existingIndex = store.data.eggs.findIndex((item) => item.id === egg.id);
+        if (existingIndex >= 0) {
+          const old = store.data.eggs[existingIndex];
+          egg.createdAt = old.createdAt || egg.createdAt;
+          egg.builtin = old.builtin === false ? false : true;
+          store.data.eggs[existingIndex] = egg;
+        } else {
+          store.data.eggs.push(egg);
+        }
+      } catch (error) {
+        log(`Egg ${fileName} dilewati: ${error instanceof Error ? error.message : String(error)}`);
       }
-    } catch (error) {
-      log(`Egg ${fileName} dilewati: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  // Remove stale built-in eggs that are no longer bundled, while keeping all user-imported eggs.
+  // Remove stale built-in eggs (no bundled eggs anymore), while keeping all user-imported eggs.
   store.data.eggs = store.data.eggs.filter((item) => !item.builtin || activeBuiltinIds.has(item.id));
   store.save();
 }

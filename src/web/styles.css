@@ -701,6 +701,18 @@ select.input option {
   min-width: 0;
 }
 
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.egg-picker-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
 .page-head {
   display: flex;
   flex-wrap: wrap;

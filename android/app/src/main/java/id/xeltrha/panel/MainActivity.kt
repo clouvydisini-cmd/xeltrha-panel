@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -139,6 +140,7 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
         CookieManager.getInstance().setAcceptCookie(true)
+        webView.addJavascriptInterface(NativeBridge(), "XeltrhaNative")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -285,6 +287,33 @@ class MainActivity : AppCompatActivity() {
         val trimmed = if (combined.length > 12_000) combined.takeLast(12_000) else combined
         logText.text = trimmed
         logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (webLoaded) {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new Event('xeltrha:eggs-changed'))",
+                null,
+            )
+        }
+    }
+
+    /** Jembatan untuk membuka katalog egg native dari halaman panel. */
+    private inner class NativeBridge {
+        @JavascriptInterface
+        fun isAndroidApp(): Boolean = true
+
+        @JavascriptInterface
+        fun openEggCatalog() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(this@MainActivity, EggCatalogActivity::class.java))
+                } catch (_: Throwable) {
+                    // Abaikan bila layar tidak dapat dibuka.
+                }
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")

@@ -70,7 +70,7 @@ mkdir -p "$STAGE_DIR"
 
 cp -r "$ROOT_DIR/dist-web" "$STAGE_DIR/dist-web"
 cp -r "$ROOT_DIR/dist-server" "$STAGE_DIR/dist-server"
-cp -r "$ROOT_DIR/eggs" "$STAGE_DIR/eggs"
+
 cp "$ROOT_DIR/package.json" "$STAGE_DIR/package.json"
 cp "$ROOT_DIR/package-lock.json" "$STAGE_DIR/package-lock.json"
 
@@ -82,7 +82,7 @@ cp "$ROOT_DIR/package-lock.json" "$STAGE_DIR/package-lock.json"
 )
 
 rm -f "$ASSETS_DIR/alpine-aarch64.tar.gz" "$ASSETS_DIR/alpine-x86_64.tar.gz" "$ASSETS_DIR/panel.tar.gz"
-tar -czf "$ASSETS_DIR/panel.tgz.bin" -C "$STAGE_DIR" dist-web dist-server eggs package.json node_modules
+tar -czf "$ASSETS_DIR/panel.tgz.bin" -C "$STAGE_DIR" dist-web dist-server package.json node_modules
 rm -rf "$STAGE_DIR"
 
 echo "[assets] Done! Asset sizes:"

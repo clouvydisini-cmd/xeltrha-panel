@@ -16,13 +16,13 @@ Panel ini membawa lingkungan **Alpine Linux** sendiri di dalam APK (dijalankan d
 ## Fitur utama
 
 - **APK mandiri** — tidak bergantung pada aplikasi Termux.
-- **Auto-update saat aplikasi dibuka** — `UpdateManager` mengecek GitHub Release terbaru (`clouvydisini-cmd/xeltrha-panel`). Jika ada versi lebih baru, muncul dialog **Unduh & Pasang**; APK diunduh lewat DownloadManager lalu pemasang Android dibuka. Data server tidak terhapus. Rilis baru dibuat dengan push tag `v*` (mis. `v2.1.0`).
+- **Auto-update saat aplikasi dibuka** — `UpdateManager` mengecek GitHub Release terbaru (`clouvydisini-cmd/xeltrha-panel`). Jika ada versi lebih baru, muncul dialog **Unduh & Pasang**; APK diunduh lewat DownloadManager lalu pemasang Android dibuka. Data server tidak terhapus. Rilis baru dibuat dengan push tag `v*` (mis. `v2.2.0`).
 - **File manager ala Pterodactyl** — pencarian nama file, unggah, file/folder baru, ganti nama, unduh, ekstrak ZIP, **Hapus Terpilih** (massal), dan **Hapus Semua** isi folder.
 - **Editor kode layar penuh** — nomor baris, pewarnaan sintaks (JS/TS, JSON, Python, HTML, CSS, Shell, YAML, Markdown, SQL, dll.), info ukuran & jumlah baris, Tab = 2 spasi, simpan dengan **Ctrl+S**, dan konfirmasi sebelum menutup file yang belum disimpan.
 - **Tema dengan variabel warna** — seluruh warna panel memakai variabel CSS di bagian atas `src/web/styles.css` (`--bg`, `--panel`, `--accent`, `--red`, token sintaks `--code-*`, kanal RGB untuk warna transparan). Ubah satu blok itu untuk mengganti tema.
 - **Tanpa halaman login** — langsung masuk ke dashboard (mode localhost). Autentikasi tetap bisa diaktifkan secara opsional dengan `XELTRHA_REQUIRE_AUTH=1`.
-- **Egg bawaan ringkas** — hanya **Node.js** (`eggs/nodejs.json`).
-- **Impor egg Pterodactyl (PTDL v1 & v2)** — mendukung `startup`, `variables`, `docker_images`, `config.files`, dan `scripts.installation.script`.
+- **Katalog egg native (Game, Aplikasi, Generic, Pelican)** — layar Android native `EggCatalogActivity` mengambil daftar egg langsung dari GitHub (`pterodactyl/game-eggs`, `pterodactyl/application-eggs`, `pterodactyl/generic-eggs`, `pelican-eggs/eggs`). Egg bawaan sudah dihapus; pilih egg, lihat detail + URL egg + skrip instalasinya, lalu **Pasang Egg** ke panel lokal.
+- **Impor egg Pterodactyl (PTDL v1 & v2)** — mendukung `startup`, `variables`, `docker_images`, `config.files`, dan `scripts.installation.script`. Path khas image Docker (`/usr/local/bin/node`, `/usr/local/bin/npm`, `/home/container`, `/mnt/server`) otomatis diarahkan ke lingkungan lokal/Alpine.
   - Baris CRLF (`\r\n`) dan path `/mnt/server` / `/home/container` otomatis diarahkan ke folder absolut server.
   - Perintah `apt-get` / `apt` pada skrip instalasi egg otomatis diterjemahkan ke `apk add` dengan pemetaan nama paket umum (`build-essential` → `build-base`, `python3-pip` → `py3-pip`, `sqlite3` → `sqlite`, dll.).
   - Runtime yang hilang (`python3`, `openjdk21-jdk`, `git`, `curl`, `bash`, `unzip`, `jq`) otomatis dipasang saat instalasi egg.
@@ -66,13 +66,14 @@ Buka `http://localhost:3001` (langsung terbuka tanpa login).
 ```text
 android/                          Proyek Android (Kotlin + Gradle, id.xeltrha.panel)
   app/src/main/java/id/xeltrha/panel/
-    MainActivity.kt               Splash setup + WebView (upload/download) + cek update
+    MainActivity.kt               Splash setup + WebView (upload/download) + jembatan katalog egg + cek update
+    EggCatalog.kt                 Ambil daftar/data egg dari GitHub & kirim ke panel lokal
+    EggCatalogActivity.kt         Layar native katalog egg (Game, Aplikasi, Generic, Pelican)
     UpdateManager.kt              Auto-update APK dari GitHub Release terbaru
     XeltrhaService.kt             Foreground Service + WakeLock + supervisor Node.js
     BootstrapManager.kt           Ekstraksi Alpine, konfigurasi PRoot, apk bootstrap
     TarExtractor.kt               Ekstraktor POSIX tar.gz murni Kotlin
 scripts/prepare-android-assets.sh Unduh binary PRoot + Alpine (verifikasi SHA-256) & kemas panel.tgz.bin
-eggs/nodejs.json                  Satu-satunya egg bawaan (Node.js)
 src/server/                       API Express, runtime Alpine/lokal, importer egg Pterodactyl
 src/web/                          Antarmuka React + Vite (tanpa login di mode localhost)
 src/shared/types.ts               Tipe bersama server & web
