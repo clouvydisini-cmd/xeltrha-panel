@@ -46,6 +46,21 @@ export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [socket, setSocket] = useState<Socket | null>(null);
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
+  const [version, setVersion] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    api<{ version?: string }>('/api/health')
+      .then((health) => {
+        if (active && health?.version) setVersion(health.version);
+      })
+      .catch(() => {
+        // Version label is optional.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const connection = io({ auth: { token } });
@@ -143,7 +158,7 @@ export default function Layout() {
                 </button>
               )}
             </div>
-            <div className="sidebar-version">Xeltrha Panel v1.0.0</div>
+            <div className="sidebar-version">Xeltrha Panel v{version || '2.1.0'}</div>
           </div>
         </aside>
 

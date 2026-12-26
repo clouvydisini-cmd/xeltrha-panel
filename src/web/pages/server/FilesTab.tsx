@@ -1,25 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArchiveRestore,
+  CheckSquare,
   ChevronRight,
   Download,
+  Eraser,
   FileArchive,
   FileCode2,
   FilePlus2,
   FileText,
   Folder,
   FolderPlus,
-  HardDriveDownload,
   Info,
   Loader2,
   Pencil,
   RefreshCw,
+  Search,
   Server,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { FileEntry, ServerDetail } from '../../../shared/types';
 import { api, downloadFile, errorMessage } from '../../api';
+import { CodeEditor } from '../../components/CodeEditor';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Modal } from '../../components/Modal';
 import { useToast } from '../../components/Toast';
@@ -46,6 +50,12 @@ interface EditorState {
   path: string;
   content: string;
   original: string;
+}
+
+interface DeleteState {
+  paths: string[];
+  mode: 'items' | 'all';
+  names: string[];
 }
 
 const CODE_EXTENSIONS = [
@@ -76,6 +86,7 @@ export default function FilesTab({ server }: FilesTabProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [search, setSearch] = useState('');
   const [uploading, setUploading] = useState(false);
   const [busyPath, setBusyPath] = useState('');
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -84,12 +95,13 @@ export default function FilesTab({ server }: FilesTabProps) {
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState('');
+  const [closeEditorAsk, setCloseEditorAsk] = useState(false);
 
   const [prompt, setPrompt] = useState<PromptState | null>(null);
   const [promptValue, setPromptValue] = useState('');
   const [promptBusy, setPromptBusy] = useState(false);
 
-  const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null);
+  const [deleteState, setDeleteState] = useState<DeleteState | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const load = useCallback(
@@ -103,6 +115,7 @@ export default function FilesTab({ server }: FilesTabProps) {
         setCwd(response.path || '');
         setEntries(response.entries);
         setSelected(new Set());
+        setSearch('');
       } catch (caught) {
         setError(errorMessage(caught, 'Gagal memuat file.'));
       } finally {
@@ -133,7 +146,13 @@ export default function FilesTab({ server }: FilesTabProps) {
     });
   }, [cwd]);
 
-  const allSelected = entries.length > 0 && selected.size === entries.length;
+  const visibleEntries = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    if (!needle) return entries;
+    return entries.filter((entry) => entry.name.toLowerCase().includes(needle));
+  }, [entries, search]);
+
+  const allSelected = visibleEntries.length > 0 && visibleEntries.every((entry) => selected.has(entry.path));
 
   const toggleSelected = (path: string): void => {
     setSelected((previous) => {
@@ -145,8 +164,12 @@ export default function FilesTab({ server }: FilesTabProps) {
   };
 
   const toggleSelectAll = (): void => {
-    if (allSelected) setSelected(new Set());
-    else setSelected(new Set(entries.map((entry) => entry.path)));
+    setSelected((previous) => {
+      if (allSelected) return new Set();
+      const next = new Set(previous);
+      for (const entry of visibleEntries) next.add(entry.path);
+      return next;
+    });
   };
 
   const openPrompt = (config: PromptState): void => {
@@ -160,7 +183,7 @@ export default function FilesTab({ server }: FilesTabProps) {
   };
 
   // -------------------------------------------------------------------------
-  // Editor
+  // Editor kode
   // -------------------------------------------------------------------------
 
   const openEditor = async (path: string): Promise<void> => {
@@ -180,12 +203,19 @@ export default function FilesTab({ server }: FilesTabProps) {
     }
   };
 
-  const closeEditor = (): void => {
-    if (!editorSaving) setEditor(null);
+  const editorDirty = Boolean(editor && editor.content !== editor.original);
+
+  const requestCloseEditor = (): void => {
+    if (editorSaving) return;
+    if (editorDirty) {
+      setCloseEditorAsk(true);
+      return;
+    }
+    setEditor(null);
   };
 
-  const saveEditor = async (): Promise<void> => {
-    if (!editor || editorSaving || readOnly) return;
+  const saveEditor = async (closeAfter = false): Promise<void> => {
+    if (!editor || editorSaving || readOnly || !editor.content && !editorDirty) return;
     setEditorSaving(true);
     setEditorError('');
     try {
@@ -194,7 +224,8 @@ export default function FilesTab({ server }: FilesTabProps) {
         body: { path: editor.path, content: editor.content },
       });
       toast.push(`File "${basenameOf(editor.path)}" disimpan.`, 'success');
-      setEditor(null);
+      setEditor((previous) => (previous ? { ...previous, original: previous.content } : previous));
+      if (closeAfter) setEditor(null);
       await load(cwd);
     } catch (caught) {
       setEditorError(errorMessage(caught, 'Gagal menyimpan file.'));
@@ -257,10 +288,7 @@ export default function FilesTab({ server }: FilesTabProps) {
         const target = joinPath(cwd, value.toLowerCase().endsWith('.zip') ? value : `${value}.zip`);
         const result = await api<{ target: string; size: number }>(
           `/api/servers/${serverId}/files/compress`,
-          {
-            method: 'POST',
-            body: { paths: [...selected], target },
-          },
+          { method: 'POST', body: { paths: [...selected], target } },
         );
         toast.push(`Arsip "${basenameOf(result.target)}" dibuat (${formatBytes(result.size)}).`, 'success');
         setPrompt(null);
@@ -336,15 +364,39 @@ export default function FilesTab({ server }: FilesTabProps) {
     }
   };
 
+  const askDeleteSelected = (): void => {
+    if (!guardWritable() || selected.size === 0) return;
+    const names = visibleEntries.filter((entry) => selected.has(entry.path)).map((entry) => entry.name);
+    setDeleteState({ paths: [...selected], names, mode: 'items' });
+  };
+
+  const askDeleteAll = (): void => {
+    if (!guardWritable() || entries.length === 0) return;
+    setDeleteState({
+      paths: entries.map((entry) => entry.path),
+      names: entries.map((entry) => entry.name),
+      mode: 'all',
+    });
+  };
+
   const confirmDelete = async (): Promise<void> => {
-    if (!deleteTarget || deleteBusy) return;
+    if (!deleteState || deleteBusy) return;
     setDeleteBusy(true);
     try {
-      await api(`/api/servers/${serverId}/files?path=${encodeURIComponent(deleteTarget.path)}`, {
-        method: 'DELETE',
-      });
-      toast.push(`"${deleteTarget.name}" dihapus.`, 'success');
-      setDeleteTarget(null);
+      if (deleteState.mode === 'all') {
+        const result = await api<{ deleted: number }>(
+          `/api/servers/${serverId}/files/clear?path=${encodeURIComponent(cwd)}`,
+          { method: 'POST', body: { path: cwd } },
+        );
+        toast.push(`${result.deleted} item dihapus dari folder ini.`, 'success');
+      } else {
+        const result = await api<{ deleted: number }>(`/api/servers/${serverId}/files/delete`, {
+          method: 'POST',
+          body: { paths: deleteState.paths },
+        });
+        toast.push(`${result.deleted} item dihapus.`, 'success');
+      }
+      setDeleteState(null);
       await load(cwd);
     } catch (caught) {
       toast.push(errorMessage(caught, 'Gagal menghapus.'), 'error');
@@ -353,7 +405,10 @@ export default function FilesTab({ server }: FilesTabProps) {
     }
   };
 
-  const editorDirty = Boolean(editor && editor.content !== editor.original);
+  const selectedZip =
+    selected.size === 1
+      ? entries.find((entry) => selected.has(entry.path) && entry.name.toLowerCase().endsWith('.zip'))
+      : undefined;
 
   return (
     <div className="stack-md">
@@ -400,86 +455,153 @@ export default function FilesTab({ server }: FilesTabProps) {
         </div>
 
         <div className="files-toolbar">
-          <input
-            ref={uploadRef}
-            type="file"
-            multiple
-            className="visually-hidden"
-            onChange={(event) => {
-              void uploadFiles(event.target.files);
-              event.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => uploadRef.current?.click()}
-            disabled={uploading || readOnly}
-          >
-            {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
-            {uploading ? 'Mengunggah...' : 'Upload'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() =>
-              openPrompt({
-                mode: 'folder',
-                title: 'Folder Baru',
-                subtitle: `Dibuat di ${cwd || 'folder utama server'}.`,
-                label: 'Nama folder',
-                placeholder: 'contoh: src',
-                value: '',
-                confirmLabel: 'Buat Folder',
-              })
-            }
-            disabled={readOnly}
-          >
-            <FolderPlus size={15} />
-            Folder Baru
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() =>
-              openPrompt({
-                mode: 'file',
-                title: 'File Baru',
-                subtitle: `Dibuat di ${cwd || 'folder utama server'} lalu langsung dibuka di editor.`,
-                label: 'Nama file',
-                placeholder: 'contoh: config.json',
-                value: '',
-                confirmLabel: 'Buat File',
-              })
-            }
-            disabled={readOnly}
-          >
-            <FilePlus2 size={15} />
-            File Baru
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() =>
-              openPrompt({
-                mode: 'compress',
-                title: 'Kompres ke ZIP',
-                subtitle: `${selected.size} item terpilih akan dikompres menjadi satu arsip.`,
-                label: 'Nama arsip',
-                placeholder: 'arsip.zip',
-                value: 'arsip.zip',
-                confirmLabel: 'Kompres',
-              })
-            }
-            disabled={readOnly || selected.size === 0}
-            title={selected.size === 0 ? 'Centang file atau folder terlebih dahulu' : 'Kompres item terpilih'}
-          >
-            <FileArchive size={15} />
-            Kompres ({selected.size})
-          </button>
-          <span className="files-count">
-            {entries.length} item{selected.size > 0 ? ` · ${selected.size} dipilih` : ''}
+          <div className="files-toolbar-group">
+            <input
+              ref={uploadRef}
+              type="file"
+              multiple
+              className="visually-hidden"
+              onChange={(event) => {
+                void uploadFiles(event.target.files);
+                event.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => uploadRef.current?.click()}
+              disabled={uploading || readOnly}
+            >
+              {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
+              {uploading ? 'Mengunggah...' : 'Upload'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                openPrompt({
+                  mode: 'file',
+                  title: 'File Baru',
+                  subtitle: `Dibuat di ${cwd || 'folder utama server'} lalu langsung dibuka di editor.`,
+                  label: 'Nama file',
+                  placeholder: 'contoh: config.json',
+                  value: '',
+                  confirmLabel: 'Buat File',
+                })
+              }
+              disabled={readOnly}
+            >
+              <FilePlus2 size={15} />
+              File Baru
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                openPrompt({
+                  mode: 'folder',
+                  title: 'Folder Baru',
+                  subtitle: `Dibuat di ${cwd || 'folder utama server'}.`,
+                  label: 'Nama folder',
+                  placeholder: 'contoh: src',
+                  value: '',
+                  confirmLabel: 'Buat Folder',
+                })
+              }
+              disabled={readOnly}
+            >
+              <FolderPlus size={15} />
+              Folder Baru
+            </button>
+          </div>
+          <label className="files-search">
+            <Search size={14} />
+            <input
+              type="text"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Cari nama file..."
+              aria-label="Cari file"
+              spellCheck={false}
+            />
+            {search && (
+              <button type="button" className="files-search-clear" onClick={() => setSearch('')} aria-label="Hapus pencarian">
+                <X size={13} />
+              </button>
+            )}
+          </label>
+        </div>
+
+        <div className={`files-massbar ${selected.size > 0 ? 'has-selection' : ''}`}>
+          <span className="files-mass-count">
+            {selected.size > 0 ? (
+              <>
+                <CheckSquare size={14} /> {selected.size} dipilih
+              </>
+            ) : (
+              `${visibleEntries.length} item${search ? ` dari ${entries.length}` : ''}`
+            )}
           </span>
+          <div className="files-mass-actions">
+            {selected.size > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    openPrompt({
+                      mode: 'compress',
+                      title: 'Kompres ke ZIP',
+                      subtitle: `${selected.size} item terpilih akan dikompres menjadi satu arsip.`,
+                      label: 'Nama arsip',
+                      placeholder: 'arsip.zip',
+                      value: 'arsip.zip',
+                      confirmLabel: 'Kompres',
+                    })
+                  }
+                  disabled={readOnly}
+                >
+                  <FileArchive size={15} />
+                  Kompres
+                </button>
+                {selectedZip && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void extractEntry(selectedZip)}
+                    disabled={readOnly || Boolean(busyPath)}
+                  >
+                    <ArchiveRestore size={15} />
+                    Ekstrak
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-danger-soft btn-sm"
+                  onClick={askDeleteSelected}
+                  disabled={readOnly}
+                >
+                  <Trash2 size={15} />
+                  Hapus Terpilih ({selected.size})
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(new Set())}>
+                  Batal Pilih
+                </button>
+              </>
+            )}
+            {entries.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-danger-soft btn-sm"
+                onClick={askDeleteAll}
+                disabled={readOnly}
+                title="Hapus semua file dan folder di lokasi ini"
+              >
+                <Eraser size={15} />
+                Hapus Semua
+              </button>
+            )}
+          </div>
         </div>
 
         {error && (
@@ -498,22 +620,32 @@ export default function FilesTab({ server }: FilesTabProps) {
             <Loader2 size={22} className="spin" />
             <span>Memuat file...</span>
           </div>
-        ) : entries.length === 0 && !error ? (
+        ) : visibleEntries.length === 0 && !error ? (
           <div className="empty-state empty-state-sm">
             <div className="empty-icon">
-              <FolderPlus size={26} />
+              {search ? <Search size={26} /> : <FolderPlus size={26} />}
             </div>
-            <h3>Folder ini kosong</h3>
-            <p>Unggah file, buat file baru, atau buat folder untuk mulai mengisi server.</p>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => uploadRef.current?.click()}
-              disabled={uploading || readOnly}
-            >
-              <Upload size={15} />
-              Upload File
-            </button>
+            <h3>{search ? 'Tidak ada yang cocok' : 'Folder ini kosong'}</h3>
+            <p>
+              {search
+                ? `Tidak ada nama file yang mengandung "${search}".`
+                : 'Unggah file, buat file baru, atau buat folder untuk mulai mengisi server.'}
+            </p>
+            {search ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSearch('')}>
+                Hapus Pencarian
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => uploadRef.current?.click()}
+                disabled={uploading || readOnly}
+              >
+                <Upload size={15} />
+                Upload File
+              </button>
+            )}
           </div>
         ) : (
           <div className="table-scroll">
@@ -529,13 +661,13 @@ export default function FilesTab({ server }: FilesTabProps) {
                     />
                   </th>
                   <th>Nama</th>
-                  <th>Ukuran</th>
-                  <th>Diubah</th>
+                  <th className="col-size">Ukuran</th>
+                  <th className="col-date">Diubah</th>
                   <th className="th-right">Aksi</th>
                 </tr>
               </thead>
               <tbody>
-                {entries.map((entry) => {
+                {visibleEntries.map((entry) => {
                   const isZip = entry.type === 'file' && entry.name.toLowerCase().endsWith('.zip');
                   return (
                     <tr key={entry.path} className={selected.has(entry.path) ? 'row-selected' : ''}>
@@ -554,17 +686,28 @@ export default function FilesTab({ server }: FilesTabProps) {
                           onClick={() =>
                             entry.type === 'directory' ? void load(entry.path) : void openEditor(entry.path)
                           }
-                          title={entry.type === 'directory' ? 'Buka folder' : 'Buka di editor'}
+                          title={entry.type === 'directory' ? 'Buka folder' : 'Buka di editor kode'}
                         >
                           <EntryIcon entry={entry} />
                           <span>{entry.name}</span>
                           {entry.type === 'directory' && <ChevronRight size={14} className="file-name-arrow" />}
                         </button>
                       </td>
-                      <td className="nowrap">{entry.type === 'directory' ? '—' : formatBytes(entry.size)}</td>
-                      <td className="nowrap">{formatDate(entry.modifiedAt)}</td>
+                      <td className="nowrap col-size">{entry.type === 'directory' ? '—' : formatBytes(entry.size)}</td>
+                      <td className="nowrap col-date">{formatDate(entry.modifiedAt)}</td>
                       <td>
                         <div className="row-actions">
+                          {entry.type === 'file' && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => void openEditor(entry.path)}
+                              title="Edit / baca kode"
+                              aria-label={`Edit ${entry.name}`}
+                            >
+                              <FileCode2 size={15} />
+                            </button>
+                          )}
                           {isZip && (
                             <button
                               type="button"
@@ -622,7 +765,9 @@ export default function FilesTab({ server }: FilesTabProps) {
                             type="button"
                             className="icon-btn icon-btn-danger"
                             onClick={() => {
-                              if (guardWritable()) setDeleteTarget(entry);
+                              if (guardWritable()) {
+                                setDeleteState({ paths: [entry.path], names: [entry.name], mode: 'items' });
+                              }
                             }}
                             disabled={readOnly}
                             title="Hapus"
@@ -640,67 +785,36 @@ export default function FilesTab({ server }: FilesTabProps) {
           </div>
         )}
         <div className="files-footnote">
-          <HardDriveDownload size={14} />
-          Klik nama folder untuk masuk. Klik nama file untuk membuka editor teks. Folder internal
-          panel disembunyikan.
+          <Info size={14} />
+          Klik nama folder untuk masuk. Klik file untuk membuka editor kode (nomor baris, warna
+          sintaks, Ctrl+S). Centang beberapa item untuk hapus massal atau kompres.
         </div>
       </section>
 
-      {/* Text editor */}
-      <Modal
-        open={Boolean(editor)}
-        title={editor ? basenameOf(editor.path) : 'Editor'}
-        subtitle={editor ? `/mnt/server/${editor.path}` : undefined}
-        onClose={closeEditor}
-        size="xl"
-        closeDisabled={editorSaving}
-        footer={
-          <>
-            <span className="editor-status">
-              {editor && !editorLoading ? `${editor.content.length} karakter` : ''}
-              {editorDirty ? ' · belum disimpan' : ''}
-            </span>
-            <button type="button" className="btn btn-ghost" onClick={closeEditor} disabled={editorSaving}>
-              Batal
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void saveEditor()}
-              disabled={editorLoading || editorSaving || !editorDirty || readOnly}
-            >
-              {editorSaving && <Loader2 size={16} className="spin" />}
-              {editorSaving ? 'Menyimpan...' : 'Simpan File'}
-            </button>
-          </>
-        }
-      >
-        {editorLoading ? (
-          <div className="page-loader">
-            <Loader2 size={24} className="spin" />
-            <span>Membuka file...</span>
-          </div>
-        ) : (
-          <div className="stack-sm">
-            {editorError && (
-              <div className="alert alert-danger" role="alert">
-                <span>{editorError}</span>
-              </div>
-            )}
-            <textarea
-              className="input textarea mono editor-textarea"
-              value={editor?.content ?? ''}
-              onChange={(event) =>
-                setEditor((previous) => (previous ? { ...previous, content: event.target.value } : previous))
+      {editor && (
+        <div className="code-editor-layer">
+          {editorLoading ? (
+            <div className="code-editor code-editor-loading">
+              <Loader2 size={26} className="spin" />
+              <span>Membuka file...</span>
+            </div>
+          ) : (
+            <CodeEditor
+              path={editor.path}
+              content={editor.content}
+              original={editor.original}
+              saving={editorSaving}
+              readOnly={readOnly}
+              error={editorError}
+              onChange={(value) =>
+                setEditor((previous) => (previous ? { ...previous, content: value } : previous))
               }
-              spellCheck={false}
-              wrap="off"
-              aria-label="Isi file"
-              disabled={editorSaving}
+              onSave={() => void saveEditor()}
+              onClose={requestCloseEditor}
             />
-          </div>
-        )}
-      </Modal>
+          )}
+        </div>
+      )}
 
       {/* Name prompt: new file, new folder, rename, compress */}
       <Modal
@@ -744,22 +858,50 @@ export default function FilesTab({ server }: FilesTabProps) {
       </Modal>
 
       <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="Hapus item?"
+        open={Boolean(deleteState)}
+        title={deleteState?.mode === 'all' ? 'Hapus semua isi folder?' : 'Hapus item?'}
         message={
-          deleteTarget?.type === 'directory'
-            ? `Folder "${deleteTarget?.name || ''}" beserta seluruh isinya akan dihapus permanen.`
-            : `File "${deleteTarget?.name || ''}" akan dihapus permanen.`
+          deleteState?.mode === 'all'
+            ? `Semua ${deleteState.names.length} file dan folder di "${cwd || 'folder utama server'}" akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`
+            : deleteState && deleteState.paths.length === 1
+              ? deleteState.names[0] && entries.find((entry) => entry.path === deleteState.paths[0])?.type === 'directory'
+                ? `Folder "${deleteState.names[0]}" beserta seluruh isinya akan dihapus permanen.`
+                : `File "${deleteState.names[0] || basenameOf(deleteState.paths[0])}" akan dihapus permanen.`
+              : `${deleteState?.paths.length || 0} item terpilih akan dihapus permanen.`
         }
-        confirmLabel="Hapus"
+        confirmLabel={
+          deleteState?.mode === 'all' ? 'Hapus Semua' : deleteState && deleteState.paths.length > 1 ? 'Hapus Terpilih' : 'Hapus'
+        }
         tone="danger"
         loading={deleteBusy}
         onConfirm={() => void confirmDelete()}
         onClose={() => {
-          if (!deleteBusy) setDeleteTarget(null);
+          if (!deleteBusy) setDeleteState(null);
         }}
+      >
+        {deleteState && deleteState.mode === 'items' && deleteState.paths.length > 1 && (
+          <ul className="confirm-list">
+            {deleteState.names.slice(0, 8).map((name) => (
+              <li key={name}>{name}</li>
+            ))}
+            {deleteState.names.length > 8 && <li>... dan {deleteState.names.length - 8} item lain</li>}
+          </ul>
+        )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={closeEditorAsk}
+        title="Tutup editor?"
+        message="Perubahan pada file ini belum disimpan. Kalau ditutup sekarang, perubahan akan hilang."
+        confirmLabel="Tutup Tanpa Simpan"
+        cancelLabel="Kembali"
+        tone="warning"
+        onConfirm={() => {
+          setCloseEditorAsk(false);
+          setEditor(null);
+        }}
+        onClose={() => setCloseEditorAsk(false)}
       />
     </div>
   );
 }
-

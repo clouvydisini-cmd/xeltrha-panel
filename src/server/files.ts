@@ -194,6 +194,43 @@ export class FileService {
     fs.rmSync(target.abs, { recursive: true, force: true });
   }
 
+  removeMany(serverId: string, relInputs: unknown): string[] {
+    if (!Array.isArray(relInputs) || relInputs.length === 0) {
+      throw new HttpError(400, 'Pilih minimal satu file atau folder untuk dihapus.');
+    }
+    const removed: string[] = [];
+    for (const item of relInputs) {
+      const rel = cleanRel(item);
+      if (!rel) continue;
+      const target = this.resolve(serverId, rel);
+      if (!fs.existsSync(target.abs)) continue;
+      fs.rmSync(target.abs, { recursive: true, force: true });
+      removed.push(target.rel);
+    }
+    if (removed.length === 0) throw new HttpError(400, 'Tidak ada item yang dapat dihapus.');
+    return removed;
+  }
+
+  /** Hapus semua isi sebuah folder (default: folder utama server), folder itu sendiri tetap ada. */
+  clearFolder(serverId: string, relInput: unknown): { folder: string; deleted: number; items: string[] } {
+    const target = this.resolve(serverId, relInput);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(target.abs);
+    } catch {
+      throw new HttpError(404, 'Folder tidak ditemukan.');
+    }
+    if (!stat.isDirectory()) throw new HttpError(400, 'Path bukan folder.');
+    const removed: string[] = [];
+    for (const dirent of fs.readdirSync(target.abs, { withFileTypes: true })) {
+      if (dirent.name === INTERNAL_DIR) continue;
+      const abs = path.join(target.abs, dirent.name);
+      fs.rmSync(abs, { recursive: true, force: true });
+      removed.push(target.rel ? `${target.rel}/${dirent.name}` : dirent.name);
+    }
+    return { folder: target.rel, deleted: removed.length, items: removed };
+  }
+
   rename(serverId: string, fromInput: unknown, toInput: unknown): { from: string; to: string } {
     const from = this.resolve(serverId, fromInput);
     if (!from.rel) throw new HttpError(400, 'Folder utama server tidak dapat dipindahkan.');

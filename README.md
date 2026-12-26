@@ -11,11 +11,15 @@ Panel ini membawa lingkungan **Alpine Linux** sendiri di dalam APK (dijalankan d
 3. Pada pembukaan pertama (butuh internet sekali), aplikasi otomatis memasang `nodejs`, `npm`, `ca-certificates`, `bash`, `curl`, `git`, dan `unzip` lewat `apk add`.
 4. `XeltrhaService` (Foreground Service + notifikasi + WakeLock) menjalankan backend Node.js Xeltrha Panel di `http://127.0.0.1:3001`.
 5. `MainActivity` menampilkan antarmuka panel langsung di dalam WebView (tanpa login, mendukung upload file egg JSON & download backup).
-6. Semua file server tersimpan di penyimpanan internal aplikasi (`/data/xeltrha/volumes/<id>/`). Update APK **tidak menghapus** data server.
+6. Semua file server tersimpan di penyimpanan internal aplikasi (`/data/xeltrha/volumes/<id>/`). Update APK (manual maupun auto-update) **tidak menghapus** data server.
 
 ## Fitur utama
 
 - **APK mandiri** — tidak bergantung pada aplikasi Termux.
+- **Auto-update saat aplikasi dibuka** — `UpdateManager` mengecek GitHub Release terbaru (`clouvydisini-cmd/xeltrha-panel`). Jika ada versi lebih baru, muncul dialog **Unduh & Pasang**; APK diunduh lewat DownloadManager lalu pemasang Android dibuka. Data server tidak terhapus. Rilis baru dibuat dengan push tag `v*` (mis. `v2.1.0`).
+- **File manager ala Pterodactyl** — pencarian nama file, unggah, file/folder baru, ganti nama, unduh, ekstrak ZIP, **Hapus Terpilih** (massal), dan **Hapus Semua** isi folder.
+- **Editor kode layar penuh** — nomor baris, pewarnaan sintaks (JS/TS, JSON, Python, HTML, CSS, Shell, YAML, Markdown, SQL, dll.), info ukuran & jumlah baris, Tab = 2 spasi, simpan dengan **Ctrl+S**, dan konfirmasi sebelum menutup file yang belum disimpan.
+- **Tema dengan variabel warna** — seluruh warna panel memakai variabel CSS di bagian atas `src/web/styles.css` (`--bg`, `--panel`, `--accent`, `--red`, token sintaks `--code-*`, kanal RGB untuk warna transparan). Ubah satu blok itu untuk mengganti tema.
 - **Tanpa halaman login** — langsung masuk ke dashboard (mode localhost). Autentikasi tetap bisa diaktifkan secara opsional dengan `XELTRHA_REQUIRE_AUTH=1`.
 - **Egg bawaan ringkas** — hanya **Node.js** (`eggs/nodejs.json`).
 - **Impor egg Pterodactyl (PTDL v1 & v2)** — mendukung `startup`, `variables`, `docker_images`, `config.files`, dan `scripts.installation.script`.
@@ -62,7 +66,8 @@ Buka `http://localhost:3001` (langsung terbuka tanpa login).
 ```text
 android/                          Proyek Android (Kotlin + Gradle, id.xeltrha.panel)
   app/src/main/java/id/xeltrha/panel/
-    MainActivity.kt               Splash setup + WebView (upload/download)
+    MainActivity.kt               Splash setup + WebView (upload/download) + cek update
+    UpdateManager.kt              Auto-update APK dari GitHub Release terbaru
     XeltrhaService.kt             Foreground Service + WakeLock + supervisor Node.js
     BootstrapManager.kt           Ekstraksi Alpine, konfigurasi PRoot, apk bootstrap
     TarExtractor.kt               Ekstraktor POSIX tar.gz murni Kotlin

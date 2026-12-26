@@ -255,6 +255,8 @@ class MainActivity : AppCompatActivity() {
                     webView.loadUrl(BootstrapManager.PANEL_URL)
                     setupOverlay.visibility = View.GONE
                     webView.visibility = View.VISIBLE
+                    // Cek pembaruan APK di GitHub Releases setiap kali aplikasi dibuka.
+                    UpdateManager.checkAndPrompt(this@MainActivity)
                 }
             } catch (err: Throwable) {
                 runOnUiThread {

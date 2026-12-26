@@ -35,7 +35,7 @@ import { FileService, HttpError } from './files';
 import { LocalRuntime, RUNTIME_LABELS } from './runtime';
 import { safeMessage } from './util';
 
-export const PANEL_VERSION = '1.0.0';
+export const PANEL_VERSION = '2.1.0';
 
 export interface StartServerOptions {
   port?: number;
@@ -1059,6 +1059,42 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       files.remove(server.id, req.query.path);
       store.addActivity((req as AuthedRequest).authUser, 'file.delete', server.name, String(req.query.path || ''), getIp(req));
       res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/servers/:id/files/delete',
+    requireAuth,
+    wrap(async (req, res) => {
+      const server = getAccessibleServer(req, req.params.id);
+      assertFilesWritable(server);
+      const removed = files.removeMany(server.id, req.body?.paths);
+      store.addActivity(
+        (req as AuthedRequest).authUser,
+        'file.delete',
+        server.name,
+        `${removed.length} item: ${removed.slice(0, 6).join(', ')}`,
+        getIp(req),
+      );
+      res.json({ ok: true, deleted: removed.length });
+    }),
+  );
+
+  app.post(
+    '/api/servers/:id/files/clear',
+    requireAuth,
+    wrap(async (req, res) => {
+      const server = getAccessibleServer(req, req.params.id);
+      assertFilesWritable(server);
+      const result = files.clearFolder(server.id, req.query.path ?? req.body?.path ?? '');
+      store.addActivity(
+        (req as AuthedRequest).authUser,
+        'file.delete',
+        server.name,
+        `hapus semua di ${result.folder || '/'} (${result.deleted} item)`,
+        getIp(req),
+      );
+      res.json({ ok: true, deleted: result.deleted });
     }),
   );
 

@@ -210,7 +210,7 @@ export default function ConsoleTab({ server, logs, stats, onReinstall }: Console
         </div>
         {!showInstall && (
           <form className="terminal-input" onSubmit={sendCommand}>
-            <span className="terminal-prompt">$</span>
+            <span className="terminal-prompt">container@{(server.name || 'server').toLowerCase().replace(/[^a-z0-9-]+/g, '-')}:~$</span>
             <input
               type="text"
               value={command}
