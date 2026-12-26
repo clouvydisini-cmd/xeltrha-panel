@@ -296,6 +296,7 @@ export class LocalRuntime {
   private readonly dataDir: string;
   private readonly shellPath: string;
   private tailers = new Map<string, Tailer>();
+  private stdins = new Map<string, NodeJS.WritableStream & { destroyed?: boolean }>();
   private consoleBuffers = new Map<string, { line: string; ts: string }[]>();
   private installTokens = new Map<string, number>();
   private cpuSamples = new Map<string, { ticks: number; at: number }>();
@@ -517,6 +518,9 @@ export class LocalRuntime {
     env.SERVER_IP = '0.0.0.0';
     env.SERVER_MEMORY = String(server.memoryMb);
     env.XELTRHA_SERVER_ID = server.id;
+    // Fallback agar egg Node generic tetap bisa jalan walau variabel MAIN_FILE tidak dideklarasikan.
+    if (!env.MAIN_FILE) env.MAIN_FILE = 'index.js';
+    if (env.NODE_ARGS === undefined) env.NODE_ARGS = '';
     return env;
   }
 
@@ -586,6 +590,8 @@ fi
     // Egg generic Node.js bawaan Pterodactyl membandingkan "${MAIN_FILE}" == "*.js" (glob terkutip
     // tidak pernah cocok, sehingga salah masuk ke cabang ts-node). Perbaiki agar memakai node.
     out = out.replace(/("?\$\{MAIN_FILE\}"?\s*==\s*)"\*(\.[A-Za-z0-9]+)"/g, '$1*$2');
+    // Jika ${MAIN_FILE} sudah terganti literal (mis. "index.js"), tetap buka kutip glob.
+    out = out.replace(/(==\s*)"\*(\.[A-Za-z0-9]+)"/g, '$1*$2');
     // Bungkus npm agar install script dependensi tidak diblokir.
     out = `${this.buildNpmCompatPreamble()}\n${out}`;
     return out;
@@ -978,6 +984,9 @@ fi
   private detachProcess(serverId: string, flush = true): void {
     if (flush) this.pollTail(serverId);
     this.stopTailer(serverId);
+    const stdin = this.stdins.get(serverId);
+    if (stdin && !stdin.destroyed) { try { stdin.end(); } catch { /* ignore */ } }
+    this.stdins.delete(serverId);
     this.cpuSamples.delete(serverId);
   }
 
@@ -1086,7 +1095,7 @@ fi
       child = spawn(cmd, args, {
         cwd: volume,
         env,
-        stdio: ['ignore', outFd, outFd],
+        stdio: ['pipe', outFd, outFd],
         detached: process.platform !== 'win32',
         windowsHide: true,
       });
@@ -1111,6 +1120,7 @@ fi
     server.updatedAt = nowIso();
     this.store.save();
     this.startTailer(server.id, false);
+    if (child.stdin) this.stdins.set(server.id, child.stdin);
     this.appendConsole(server.id, `[server dijalankan: ${startup}]`);
 
     const serverId = server.id;
@@ -1123,6 +1133,7 @@ fi
         if (!current || current.pid !== pid) return;
         this.pollTail(serverId);
         this.stopTailer(serverId);
+        this.stdins.delete(serverId);
         this.cpuSamples.delete(serverId);
         if (errorMessage) this.appendConsole(serverId, `ERROR: ${errorMessage}`);
         const suffix = [
@@ -1188,6 +1199,22 @@ fi
       await this.stopServer(server, false);
     }
     await this.startServer(server);
+  }
+
+  async sendInput(server: ServerRecord, input: string): Promise<void> {
+    const stdin = this.stdins.get(server.id);
+    if (!stdin || stdin.destroyed) {
+      throw new HttpError(409, 'Server tidak menerima input (stdin tertutup).');
+    }
+    if (!this.pidAlive(server.pid)) throw new HttpError(409, 'Server sedang tidak berjalan.');
+    const payload = input.endsWith('\n') ? input : `${input}\n`;
+    await new Promise<void>((resolve, reject) => {
+      stdin.write(payload, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    this.appendConsole(server.id, `$ ${input}`);
   }
 
   async sendCommand(server: ServerRecord, command: string): Promise<void> {

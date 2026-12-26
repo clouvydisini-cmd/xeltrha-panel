@@ -11,9 +11,16 @@ export function slugify(value: string): string {
 
 /** Replace {{VARIABLE}} placeholders with server variable values. */
 export function resolveTemplate(template: string, vars: Record<string, string>): string {
-  return String(template || '').replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (match, key: string) => {
+  let out = String(template || '');
+  // {{VAR}} style (Pterodactyl template)
+  out = out.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (match, key: string) => {
     return Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match;
   });
+  // ${VAR} style (shell), only when the variable is known
+  out = out.replace(/\$\{\s*([A-Za-z0-9_]+)\s*\}/g, (match, key: string) => {
+    return Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match;
+  });
+  return out;
 }
 
 export function shellForImage(image: string): string {

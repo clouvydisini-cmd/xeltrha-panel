@@ -35,7 +35,7 @@ import { FileService, HttpError } from './files';
 import { LocalRuntime, RUNTIME_LABELS } from './runtime';
 import { safeMessage } from './util';
 
-export const PANEL_VERSION = '2.2.5';
+export const PANEL_VERSION = '2.2.6';
 
 export interface StartServerOptions {
   port?: number;
@@ -837,7 +837,18 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       const command = String(req.body?.command || '').trim();
       if (!command) throw new HttpError(400, 'Perintah tidak boleh kosong.');
       if (command.length > 4000) throw new HttpError(400, 'Perintah terlalu panjang.');
-      await runtime.sendCommand(server, command);
+      // Jika server sedang berjalan, kirim ke stdin proses (untuk prompt interaktif).
+      // Jika tidak berjalan/offline, jalankan sebagai perintah shell.
+      const state = await runtime.getState(server);
+      if (state === 'running') {
+        try {
+          await runtime.sendInput(server, command);
+        } catch {
+          await runtime.sendCommand(server, command);
+        }
+      } else {
+        await runtime.sendCommand(server, command);
+      }
       store.addActivity(
         (req as AuthedRequest).authUser,
         'server.command',
