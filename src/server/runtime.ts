@@ -619,6 +619,8 @@ fi
 
   getLogs(serverId: string): LogPayload {
     const server = this.store.findServer(serverId);
+    // Ambil baris baru dari file log sebelum menjawab, agar console web selalu terbaru.
+    this.pollTail(serverId);
     return {
       console: this.consoleBuffers.get(serverId) || [],
       install: server?.installLogs || [],
@@ -658,9 +660,9 @@ fi
             const firstBreak = text.indexOf('\n');
             if (firstBreak >= 0) text = text.slice(firstBreak + 1);
           }
-          const parts = text.split(/\r?\n/);
-          if (!/\n$/.test(text)) state.partial = parts.pop() ?? '';
-          for (const line of parts) this.appendConsole(serverId, line.replace(/\r$/, ''));
+          const parts = text.split(/\r\n|\r|\n/);
+          if (!/[\r\n]$/.test(text)) state.partial = parts.pop() ?? '';
+          for (const line of parts) this.appendConsole(serverId, line);
         }
         state.offset = stat.size;
       } catch {
@@ -711,9 +713,9 @@ fi
     }
     state.offset = stat.size;
     const text = state.partial + buffer.toString('utf8');
-    const parts = text.split(/\r?\n/);
+    const parts = text.split(/\r\n|\r|\n/);
     state.partial = parts.pop() ?? '';
-    for (const raw of parts) this.appendConsole(serverId, raw.replace(/\r$/, ''));
+    for (const raw of parts) this.appendConsole(serverId, raw);
   }
 
   private isCurrent(serverId: string, token: number): boolean {
@@ -1065,6 +1067,7 @@ fi
     server.updatedAt = nowIso();
     this.store.save();
     this.startTailer(server.id, false);
+    this.appendConsole(server.id, `[server dijalankan: ${startup}]`);
 
     const serverId = server.id;
     let finalized = false;

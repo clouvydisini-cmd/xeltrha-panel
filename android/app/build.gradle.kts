@@ -11,11 +11,23 @@ android {
         applicationId = "id.xeltrha.panel"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.2.0"
+        versionCode = 5
+        versionName = "2.2.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            // Keystore tetap di repo agar semua rilis memakai tanda tangan yang sama.
+            // Dengan begitu update dari dalam aplikasi (tanpa uninstall) bisa dipasang.
+            storeFile = rootProject.file("keystore/xeltrha-release.p12")
+            storePassword = "xeltrha-panel"
+            keyAlias = "xeltrha"
+            keyPassword = "xeltrha-panel"
+            storeType = "PKCS12"
         }
     }
 
@@ -26,8 +38,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign release builds with debug key when no custom keystore is configured so APK installs directly.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
             isDebuggable = true

@@ -108,10 +108,22 @@ export default function ServerDetail() {
     return () => window.clearInterval(timer);
   }, [serverId, fetchDetail]);
 
+  // Poll logs as a fallback in case the live socket misses an event.
+  useEffect(() => {
+    if (!serverId) return;
+    const timer = window.setInterval(() => void fetchLogs(), 2500);
+    return () => window.clearInterval(timer);
+  }, [serverId, fetchLogs]);
+
   // Live console, installation log, and state events for this server.
   useEffect(() => {
     if (!socket || !serverId) return;
-    socket.emit('subscribe', serverId);
+    const subscribe = (): void => {
+      socket.emit('subscribe', serverId);
+    };
+    subscribe();
+    // Join the room again after a reconnect.
+    socket.on('connect', subscribe);
 
     const onConsole = (payload: { serverId: string; line: string; ts: string }): void => {
       if (payload.serverId !== serverId) return;
@@ -145,6 +157,7 @@ export default function ServerDetail() {
     socket.on('state', onState);
     socket.on('installed', onInstalled);
     return () => {
+      socket.off('connect', subscribe);
       socket.emit('unsubscribe', serverId);
       socket.off('console', onConsole);
       socket.off('install', onInstall);
