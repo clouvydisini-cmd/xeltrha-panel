@@ -89,7 +89,7 @@ object UpdateManager {
                     DownloadManager.STATUS_SUCCESSFUL -> {
                         val file = downloadedApk(activity, pending.version)
                         val appContext = activity.applicationContext
-                        Thread {
+                        Thread({
                             val ok = isValidApk(appContext, file, pending.version, pending.size, pending.sha256)
                             mainHandler.post {
                                 if (activity.isFinishing || activity.isDestroyed) return@post
@@ -282,7 +282,7 @@ object UpdateManager {
                             // ignore
                         }
                         val file = downloadedApk(appContext, pending.version)
-                        Thread {
+                        Thread({
                             val ok = isValidApk(appContext, file, pending.version, pending.size, pending.sha256)
                             mainHandler.post {
                                 if (token != session) return@post
