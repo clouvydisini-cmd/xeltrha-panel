@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  Check,
+  Copy,
   Cpu,
   Download,
   HardDrive,
@@ -41,6 +43,7 @@ function lineClass(line: string): string {
 export default function ConsoleTab({ server, logs, stats, onReinstall }: ConsoleTabProps) {
   const toast = useToast();
   const [command, setCommand] = useState('');
+  const [copied, setCopied] = useState(false);
   const terminalRef = useRef<HTMLDivElement>(null);
 
   const installing = server.installStatus === 'installing';
@@ -63,6 +66,31 @@ export default function ConsoleTab({ server, logs, stats, onReinstall }: Console
   const diskUsage = server.diskUsedBytes || 0;
   const diskLimit = server.diskMb * 1024 * 1024;
   const diskPercent = diskLimit > 0 ? (diskUsage / diskLimit) * 100 : 0;
+
+  const copyLogs = async (): Promise<void> => {
+    const text = visibleLines.map((line) => stripAnsi(line)).join('\n');
+    if (!text.trim()) {
+      toast.push('Belum ada log untuk disalin.', 'info');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+      toast.push('Log disalin ke papan klip.', 'success');
+    } catch {
+      toast.push('Gagal menyalin log. Pilih teks di console lalu salin manual.', 'error');
+    }
+  };
+
+  const statusTone = installing || failed ? 'warn' : running ? 'ok' : 'off';
+  const statusLabel = installing
+    ? 'Instalasi berjalan...'
+    : failed
+      ? 'Instalasi gagal'
+      : running
+        ? `Uptime ${formatUptime(stats?.uptimeSeconds)}`
+        : 'Server offline';
 
   const sendCommand = (event: FormEvent): void => {
     event.preventDefault();
@@ -171,14 +199,22 @@ export default function ConsoleTab({ server, logs, stats, onReinstall }: Console
             <Terminal size={14} />
             {showInstall ? 'Install Log' : 'Console'} — {server.name}
           </div>
-          <div className="terminal-status">
-            {installing
-              ? 'Instalasi berjalan...'
-              : failed
-                ? 'Instalasi gagal'
-                : running
-                  ? `Uptime ${formatUptime(stats?.uptimeSeconds)}`
-                  : 'Server offline'}
+          <div className="terminal-head-actions">
+            <button
+              type="button"
+              className="terminal-copy"
+              onClick={() => void copyLogs()}
+              disabled={visibleLines.length === 0}
+              title="Salin semua log"
+              aria-label="Salin semua log"
+            >
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? 'Tersalin' : 'Salin log'}
+            </button>
+            <div className={`terminal-status status-${statusTone}`}>
+              <span className="terminal-status-dot" />
+              {statusLabel}
+            </div>
           </div>
         </div>
         <div className="terminal-body" ref={terminalRef} aria-live="polite">

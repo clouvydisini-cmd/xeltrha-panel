@@ -276,7 +276,8 @@ export function CreateServerModal({ open, onClose, eggs, runtime, onCreated }: C
             <div className="alert alert-warning">
               <AlertTriangle size={17} />
               <span>
-                Runtime {runtimeLabel(selectedEgg.runtime)} belum lengkap. Jalankan di Termux:{' '}
+                Runtime {runtimeLabel(selectedEgg.runtime)} belum lengkap. Panel akan memasangnya
+                otomatis saat instalasi, atau pasang manual di menu Pengaturan &gt; Runtime Lokal:{' '}
                 {missingTools.map((tool) => tool.hint).filter((hint, index, all) => all.indexOf(hint) === index).join(' ; ')}
               </span>
             </div>

@@ -3149,13 +3149,65 @@ select.input option {
   white-space: nowrap;
 }
 
-.terminal-status {
+.terminal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-left: auto;
+}
+
+.terminal-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: rgba(var(--white-rgb), 0.03);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.terminal-copy:hover:not(:disabled) {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--accent-rgb), 0.1);
+  color: var(--accent-text);
+}
+
+.terminal-copy:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.terminal-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11.5px;
   white-space: nowrap;
 }
+
+.terminal-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted-2);
+}
+
+.terminal-status.status-ok { color: var(--green-soft); }
+.terminal-status.status-ok .terminal-status-dot {
+  background: var(--green-soft);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.16);
+}
+.terminal-status.status-warn { color: var(--amber-soft); }
+.terminal-status.status-warn .terminal-status-dot { background: var(--amber-soft); }
+.terminal-status.status-off .terminal-status-dot { background: var(--muted-2); }
 
 .terminal-body {
   height: 380px;
@@ -3181,6 +3233,8 @@ select.input option {
   min-height: 1.2em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .console-cmd { color: var(--accent-text); font-weight: 700; }
@@ -4247,8 +4301,14 @@ select.input option {
     margin-left: 0;
   }
 
-  .terminal-status {
+  .terminal-head-actions {
     width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
+  .terminal-status {
+    width: auto;
     margin-left: 0;
   }
 

@@ -108,7 +108,8 @@ export default function Dashboard() {
             <strong>Runtime lokal belum siap</strong>
             <p>
               {overview.runtime.error || 'Shell untuk menjalankan server tidak ditemukan.'}{' '}
-              Di Termux, jalankan <em>pkg install bash</em>, lalu klik <em>Cek Lagi</em>.
+              Buka menu <em>Pengaturan</em> lalu bagian <em>Runtime Lokal</em> untuk memasang komponen yang
+              kurang, lalu klik <em>Cek Lagi</em>.
             </p>
           </div>
           <button
@@ -198,7 +199,7 @@ export default function Dashboard() {
                   </div>
                   <h3>Belum ada server</h3>
                   <p>
-                    Buat server pertama Anda dari egg Node.js, Next.js, Python, Java, atau Shell.
+                    Impor egg dari katalog di menu Egg &amp; Runtime, lalu buat server pertama Anda.
                     Panel akan menulis file awal, menjalankan instalasi, lalu menyalakan server di
                     perangkat ini.
                   </p>
@@ -283,8 +284,8 @@ export default function Dashboard() {
                 </div>
                 {!overview.runtime.available && (
                   <ol className="docker-steps">
-                    <li>Buka Termux di HP.</li>
-                    <li>Jalankan perintah <code>pkg install bash</code>.</li>
+                    <li>Buka menu <strong>Pengaturan</strong> lalu bagian <strong>Runtime Lokal</strong>.</li>
+                    <li>Pasang komponen yang belum ada, misalnya Node.js atau Python.</li>
                     <li>Klik tombol Cek Lagi di samping.</li>
                   </ol>
                 )}

@@ -483,6 +483,9 @@ export class LocalRuntime {
     }
     const cacheRoot = path.join(this.dataDir, '.cache');
     env.npm_config_cache = path.join(cacheRoot, 'npm');
+    // npm 12 memblokir dependensi dari git/URL secara default; egg seperti Baileys membutuhkannya.
+    env.npm_config_allow_git = 'all';
+    env.npm_config_allow_remote = 'all';
     env.PIP_CACHE_DIR = path.join(cacheRoot, 'pip');
     env.XDG_CACHE_HOME = path.join(cacheRoot, 'xdg');
     env.PIP_BREAK_SYSTEM_PACKAGES = '1';
