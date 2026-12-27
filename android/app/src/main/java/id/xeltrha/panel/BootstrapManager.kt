@@ -27,9 +27,17 @@ class BootstrapManager(private val context: Context) {
     private val prootLoader: File get() = File(nativeLibDir, "libproot-loader.so")
 
     companion object {
-        const val PANEL_BUNDLE_VERSION = "2.0.0"
         const val PANEL_PORT = 3001
         const val PANEL_URL = "http://127.0.0.1:$PANEL_PORT"
+    }
+
+    /** Versi bundle panel mengikuti versionName APK, supaya update APK selalu memasang panel baru. */
+    val panelBundleVersion: String by lazy {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+        } catch (_: Throwable) {
+            "unknown"
+        }
     }
 
     private fun hasNodeAndNpm(): Boolean {
@@ -47,7 +55,7 @@ class BootstrapManager(private val context: Context) {
     fun isReady(): Boolean {
         val hasAlpine = File(rootfsDir, "etc/alpine-release").exists()
         val hasPanel = File(panelDir, "dist-server/server/index.js").exists()
-        val versionMatch = panelVersionFile.exists() && panelVersionFile.readText().trim() == PANEL_BUNDLE_VERSION
+        val versionMatch = panelVersionFile.exists() && panelVersionFile.readText().trim() == panelBundleVersion
         return hasAlpine && hasNodeAndNpm() && hasPanel && versionMatch
     }
 
@@ -99,9 +107,9 @@ class BootstrapManager(private val context: Context) {
         ensureFakeProc()
 
         // 3. Deploy/update Xeltrha Panel app bundle (never touches dataDir!)
-        val versionOk = panelVersionFile.exists() && panelVersionFile.readText().trim() == PANEL_BUNDLE_VERSION
+        val versionOk = panelVersionFile.exists() && panelVersionFile.readText().trim() == panelBundleVersion
         if (!versionOk || !File(panelDir, "dist-server/server/index.js").exists()) {
-            onStatus("Memasang Xeltrha Panel v$PANEL_BUNDLE_VERSION...", 50)
+            onStatus("Memasang Xeltrha Panel v$panelBundleVersion...", 50)
             onLog("[bootstrap] Mengekstrak panel.tgz.bin...")
             panelDir.deleteRecursively()
             panelDir.mkdirs()
@@ -112,9 +120,9 @@ class BootstrapManager(private val context: Context) {
                 onLog("[bootstrap] Xeltrha Panel siap ($total entri).")
             }
             panelVersionFile.parentFile?.mkdirs()
-            panelVersionFile.writeText(PANEL_BUNDLE_VERSION)
+            panelVersionFile.writeText(panelBundleVersion)
         } else {
-            onLog("[bootstrap] Xeltrha Panel v$PANEL_BUNDLE_VERSION sudah terpasang.")
+            onLog("[bootstrap] Xeltrha Panel v$panelBundleVersion sudah terpasang.")
         }
 
         // 4. Install Node.js, npm, TLS certs, bash, curl, git, unzip inside Alpine if missing
