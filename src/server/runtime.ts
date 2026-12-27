@@ -15,7 +15,7 @@ import type {
 } from '../shared/types';
 import { Store, nowIso } from './store';
 import { FileService, HttpError } from './files';
-import { resolveTemplate, safeMessage } from './util';
+import { resolveShellTemplate, resolveTemplate, safeMessage } from './util';
 
 export const RUNTIME_REQUIREMENTS: Record<EggRuntime, RuntimeToolId[]> = {
   node: ['node', 'npm'],
@@ -648,6 +648,10 @@ fi
         for (const pkg of check.pkgs) needed.add(pkg);
       }
     }
+    // Egg generik Pterodactyl memakai sintaks bash (if/[[ ... ]]). Pastikan bash tersedia.
+    if (/\[\[|\bif\b/.test(script) && !probe('bash', ['--version']) && !probe('which', ['bash'])) {
+      needed.add('bash');
+    }
     if (needed.size > 0) {
       log(`Menyiapkan dependensi installer: ${[...needed].join(', ')}...`);
       await this.installPackages([...needed], log);
@@ -924,7 +928,7 @@ fi
         }
       }
 
-      const rawScript = resolveTemplate(egg.install.script, vars);
+      const rawScript = resolveShellTemplate(egg.install.script, vars);
       await this.ensureScriptTools(rawScript, log);
       if (!this.isCurrent(serverId, token)) return;
 
@@ -1078,8 +1082,9 @@ fi
     this.cpuSamples.delete(server.id);
 
     const vars = this.templateVars(server);
-    const rawStartup = resolveTemplate(server.startup, vars).trim() || 'sleep infinity';
+    const rawStartup = resolveShellTemplate(server.startup, vars).trim() || 'sleep infinity';
     const startup = this.normalizeStartup(rawStartup, volume);
+    await this.ensureScriptTools(startup, (line) => this.appendConsole(server.id, line));
     const { cmd, args } = this.shellCommand(startup);
     const env = this.buildEnv(server);
 

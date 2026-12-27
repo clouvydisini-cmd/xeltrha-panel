@@ -35,7 +35,7 @@ import { FileService, HttpError } from './files';
 import { LocalRuntime, RUNTIME_LABELS } from './runtime';
 import { safeMessage } from './util';
 
-export const PANEL_VERSION = '2.2.6';
+export const PANEL_VERSION = '2.2.7';
 
 export interface StartServerOptions {
   port?: number;
