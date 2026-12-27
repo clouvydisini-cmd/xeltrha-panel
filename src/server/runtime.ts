@@ -524,10 +524,42 @@ export class LocalRuntime {
     return env;
   }
 
+  /**
+   * Egg Pterodactyl memakai sintaks bash (mis. `[[ ... ]]`). Di Alpine `/bin/sh`
+   * adalah busybox ash yang tidak mendukungnya, jadi pilih bash saat skrip
+   * membutuhkannya. bash bisa baru dipasang setelah panel berjalan, maka dicek
+   * ulang setiap kali (bukan hanya di constructor).
+   */
+  private pickShell(script: string): string {
+    if (process.platform === 'win32') return this.shellPath;
+    if (!/\[\[|\]\]|\(\(|\bdeclare\b|\bfunction\s+[A-Za-z_][A-Za-z0-9_]*\s*\(|\bsource\s+/.test(script)) {
+      return this.shellPath;
+    }
+    if (path.basename(this.shellPath) === 'bash') return this.shellPath;
+    const candidates: string[] = [];
+    if (process.env.XELTRHA_BASH) candidates.push(process.env.XELTRHA_BASH);
+    if (process.env.PREFIX) candidates.push(path.join(process.env.PREFIX, 'bin', 'bash'));
+    candidates.push(
+      '/data/data/com.termux/files/usr/bin/bash',
+      '/bin/bash',
+      '/usr/bin/bash',
+      '/usr/local/bin/bash',
+    );
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate)) return candidate;
+      } catch {
+        // try next candidate
+      }
+    }
+    if (probe('bash', ['--version'])) return 'bash';
+    return this.shellPath;
+  }
+
   private shellCommand(script: string): { cmd: string; args: string[] } {
     const isWindowsCmd = process.platform === 'win32' && /cmd\.exe$/i.test(this.shellPath);
     if (isWindowsCmd) return { cmd: this.shellPath, args: ['/d', '/s', '/c', script] };
-    return { cmd: this.shellPath, args: ['-lc', script] };
+    return { cmd: this.pickShell(script), args: ['-lc', script] };
   }
 
   private buildAptCompatPreamble(): string {
